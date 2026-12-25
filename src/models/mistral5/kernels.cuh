@@ -44,6 +44,7 @@ constexpr int CPS = max_c(2, (EPC + 31) / 32);
 constexpr int RREC = 16 * ARW;                           // floats of one row's residual record
 
 #include "../../common/kernels/img_rows.cuh"           // g_img, emb_row: rows of the image table in place of token rows (ids >= kImgToken)
+#include "kernels/sm75_compat.cuh"                    // Turing (sm_75) fallbacks of the sm_80+ instructions [m5-sm75]
 #include "kernels/kv_place.cuh"
 #include "kernels/format.cuh"
 #include "kernels/step_jobs.cuh"

@@ -19,6 +19,8 @@ NVCC=nvcc   # reproducible builds through cmake/nvcc_repro.sh; a tree without cm
 if [ -z "${ARCHS:-}" ]; then ARCHS="$( (nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null || true) | tr -d ' .' | grep -E '^[0-9]+$' || true)"; ARCHS="86 $ARCHS"; fi
 AR=""
 for a in $(echo "$ARCHS" | tr ';,' '  ' | tr -s ' \n' '\n' | sort -nu); do AR="$AR -gencode arch=compute_$a,code=[sm_$a,compute_$a]"; done
+# sm_75 only (Turing: 1024 threads and 64 KB of shared memory per SM): the host side takes its limits from M5_SM75 [m5-sm75]
+if [ "$(echo "$ARCHS" | tr ';,' '  ' | tr -s ' \n' '\n' | sort -nu)" = "75" ]; then DEF="$DEF -DM5_SM75=1"; fi
 echo "code for:$AR"
 NV="$NVCC -O3 -std=c++20 $AR -ccbin $CXX $DEF ${EXTRA:-}"
 $CXX -O2 -std=c++20 -c ../../common/load_safetensors.cpp -o "$OUT/m5_safetensors.o"

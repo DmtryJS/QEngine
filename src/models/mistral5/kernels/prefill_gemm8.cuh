@@ -29,12 +29,20 @@ DI uint2 x8_pack(const uint4& v, float f) {              // bf16 values of a slo
 }
 DI void x8_put(char* y, int s, const uint2& u) { unsigned* q = (unsigned*)(y + (s >> 2) * 32 + (s & 3) * 4); q[0] = u.x, q[4] = u.y; }   // u of slot s = 4 block + t into the row y
 DI void mma8(int (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    sm75::mma_int8<true, false>(c, a, b0, b1);   // sm75_compat.cuh: 4x m8n8k16, A u8, B s8
+#else
     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
                  : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#endif
 }
 DI void mma8s(int (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    sm75::mma_int8<false, false>(c, a, b0, b1);   // sm75_compat.cuh: 4x m8n8k16, A s8, B s8
+#else
     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
                  : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#endif
 }
 DI float rcpa(float x) { float y; asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x)); return y; }
 DI float ex2a(float x) { float y; asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x)); return y; }
@@ -50,9 +58,19 @@ DI float act2x(float x) {
     return y * y;
 }
 DI void cp_wait_but(int n) {                             // all groups but the last n are there (attention_history.cuh)
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    (void)n;                                             // the copies are synchronous on sm_75
+#else
     if (n == 2) asm volatile("cp.async.wait_group 2;" ::: "memory"); else if (n == 1) asm volatile("cp.async.wait_group 1;" ::: "memory"); else cp_wait();
+#endif
 }
-template <int D, int S> DI void cp16o(unsigned d, const char* s) { asm volatile("cp.async.cg.shared.global [%0 + %1], [%2 + %3], 16;" ::"r"(d), "n"(D), "l"(s), "n"(S) : "memory"); }
+template <int D, int S> DI void cp16o(unsigned d, const char* s) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    sm75::cp16(d + D, s + S);
+#else
+    asm volatile("cp.async.cg.shared.global [%0 + %1], [%2 + %3], 16;" ::"r"(d), "n"(D), "l"(s), "n"(S) : "memory");
+#endif
+}
 template <int O> DI void ldm8(unsigned (&r)[4], unsigned a) {   // 16 tokens x 32 columns: a lane & 15 names a token, lane >> 4 a slot
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4 + %5];" : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"(a), "n"(O));
 }
@@ -89,7 +107,7 @@ template <int N, int NB, int LDY, int PER> __global__ void __launch_bounds__(256
     extern __shared__ __align__(16) char sm[];
     using M = Exp1S<N, NB>;
     constexpr int WB = M::WB, TOK = N * 8, T = WB * 32, XB = TOK * 64, SB = WB * 512, NK = NB / 2, NC = M::NC;
-    static_assert(M::END * PER <= 102400);               // PER blocks fit in the shared memory of an SM
+    static_assert(M::END * PER <= SM_SHARED);            // PER blocks fit in the shared memory of an SM (SM_SHARED: step_plan.h)
     static_assert(NB % 8 == 0 && NC <= 3 && NK % 3 == 0 && WB * 16 == XS8 && N % 4 == 0);
     for (bool low = true;; low = false) {                // once; from the start again for a block with an input of tanh of 0.6 or more
         int c[N / 2][2][4];                              // [16 tokens][8 rows]{token g: rows 2t, 2t + 1; token g + 8: the same}
@@ -113,7 +131,13 @@ template <int N, int NB, int LDY, int PER> __global__ void __launch_bounds__(256
             if (live) cp16o<0, 0>(wo, pc), cp16o<SB, 512>(wo, pc), cp16o<2 * SB, 1024>(wo, pc);
             if (h0) cp16o<0, 0>(xo, x0);
             if (h1) cp16o<T * 16, 0>(xo, x1);
-            if (q0 < TOK) asm volatile("cp.async.ca.shared.global [%0], [%1], 8;" ::"r"(s0 + M::F + q0 * 8), "l"(p.fu + (size_t)unit * TOK + q0) : "memory");
+            if (q0 < TOK) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+                sm75::cp8(s0 + M::F + q0 * 8, p.fu + (size_t)unit * TOK + q0);
+#else
+                asm volatile("cp.async.ca.shared.global [%0], [%1], 8;" ::"r"(s0 + M::F + q0 * 8), "l"(p.fu + (size_t)unit * TOK + q0) : "memory");
+#endif
+            }
             cp_commit();
             if (h0) cp16o<XB, 64>(xo, x0);
             if (h1) cp16o<XB + T * 16, 64>(xo, x1);
@@ -294,7 +318,7 @@ template <int N, int NB, int LDX, int PER> __global__ void __launch_bounds__(256
     extern __shared__ __align__(16) char sm[];
     using M = Exp2S<N, NB>;
     constexpr int WB = M::WB, TOK = N * 8, T = WB * 32, XB = M::XB, SB = M::SB, NS = M::NS, PB = 2 * cpiece(F4);
-    static_assert(M::END * PER <= 102400);               // PER blocks fit in the shared memory of an SM
+    static_assert(M::END * PER <= SM_SHARED);            // PER blocks fit in the shared memory of an SM (SM_SHARED: step_plan.h)
     static_assert(NS <= 16 && NB % 4 != 1 && N % 4 == 0);
     static_assert((long long)NB * 32 * 255 * 96 * 32 < (1ll << 31), "w2's int32 sums cannot overflow");
     const int q0 = threadIdx.x, lane = q0 & 31, warp = q0 >> 5, g = lane >> 2, t = lane & 3, unit = blockIdx.x / p.slabs, part = blockIdx.x % p.slabs, nb = p.nb;   // nb: 4 n + 2, + 3 or + 4
