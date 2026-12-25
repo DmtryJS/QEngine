@@ -79,8 +79,10 @@ constexpr PfShape PF_FP8W[] = {{8, 12, 1.5f, 1.25f}, {8, 8, 1.15f, .95f}, {4, 8,
 #if defined(M5_SM75) && M5_SM75
 // Turing: 64 KB of shared memory an SM; the 16 warps x 16 tokens form asks 66 KB (INT8) and 99 KB (bf16) [m5-sm75]
 constexpr PfShape PF_I8W[] = {{8, 16, 3.6f, 3.8f}, {8, 8, 2.f, .74f}, {4, 8, 1.7f, .44f}, {4, 4, 1.6f, .27f}};
-constexpr int cat_wb(int) { return 8; }                            // the catch-all shapes (INT8, bf16): the same reason
-constexpr int cat_n(int F) { return F == BF ? 8 : 16; }
+// Turing: 64 KB of shared memory an SM. The catch-all shapes of Ampere (16 warps x 16 tokens) ask 99 KB (bf16) and 66 KB (INT8).
+// F4C's frag reads a whole 16-warp stage (8 KB), so the experts keep 16 warps (49 KB); bf16 (dense only) goes to 8 x 8 (49 KB)
+constexpr int cat_wb(int F) { return F == F4 || F == F4C ? 16 : 8; }
+constexpr int cat_n(int F) { return F == BF ? 8 : 16; }             // unit rows: PF_TOK / 8 for the experts (their plan counts whole units)
 #else
 constexpr PfShape PF_I8W[] = {{16, 16, 3.6f, 3.8f}, {8, 8, 2.f, .74f}, {4, 8, 1.7f, .44f}, {4, 4, 1.6f, .27f}};   // PF_I8W: the owner's wo, from 1,408 and 201 tokens
 constexpr int cat_wb(int) { return 16; }
@@ -849,6 +851,7 @@ struct Engine::Impl::Prefill {
         unsigned* z = a.get<unsigned>((u64)most * GHC * PSW);
 #if defined(M5_SM75) && M5_SM75
         __half* xg = a.get<__half>((u64)sms(r) * GU * 192);   // [m5-sm75] X of k_pf_prep, one buffer per block (64 KB of shared memory an SM)
+#endif
         const char* x8 = xm8(p, n, 0);
         const PfG g = mk(L.gdp, x, H, T, Y, YS);
         if (mix8(b)) dense8(k, g, x8); else if (e.cfg.gdp8) gemm<I8, P_RAW>(k, g); else gemm<BF, P_RAW>(k, g);
