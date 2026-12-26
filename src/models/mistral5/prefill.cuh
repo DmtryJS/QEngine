@@ -1494,8 +1494,9 @@ struct Engine::Impl::Prefill {
         Card& k = e.c[r];
         const Layer& L = layer0(r);
         const u64 ch = e.xr[r][0].chunk, A = (asz + 4095) & ~4095ull, P = (xmode & PFX_AHEAD ? ahead_most(NEXP - e.cold0[r], ahead_want(), e.link.p2p) : 0) * (L.ew1.bytes() + L.ew2.bytes());
+        const u64 keep_bytes = (u64)nmoe() * L.ew1.bytes() * KEEPS;   // room for every keep place of a layer
         if (L.ew1.bytes() * NEXP % ch) return false;     // the places start with a chunk
-        if (!sc[r].reserve(dev_of(r), A + P, ch, "mistral5 prompt scratch") || sc[r].chunk != ch || !sc[r].map_chunks(0, sc[r].ch.size(), k.s, nullptr, e.link.p2p)) { sc[r].free_all(); return false; }
+        if (!sc[r].reserve(dev_of(r), std::max(A + P, keep_bytes), ch, "mistral5 prompt scratch") || sc[r].chunk != ch || !sc[r].map_chunks(0, sc[r].ch.size(), k.s, nullptr, e.link.p2p)) { sc[r].free_all(); return false; }
         c[r].arena = sc[r].base, c[r].am.at = P ? sc[r].base + A : nullptr, k.used += sc[r].total;
         return true;
     }
