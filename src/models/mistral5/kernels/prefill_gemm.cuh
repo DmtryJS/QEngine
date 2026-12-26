@@ -430,7 +430,10 @@ template <int F, int WB, int EP, bool JOIN, int N = PF_N> __global__ void __laun
             W::frag(a, wt, b, 2 * ks + b, sc, warp, lane);
             const unsigned a0[4] = {a[0], a[1], a[2], a[3]}, a1[4] = {a[4], a[5], a[6], a[7]};
             const uint4* xq = (const uint4*)xt + g * 8 + ((b * 4 + t) ^ ((g & 1) << 2));
-            pf_run4<64, N>(xq, nt, [&](int i, const uint4& v) { mma_bf(c[i], a0, v.x, v.y); }, [&](int i, const uint4& v) { mma_bf(c[i], a1, v.z, v.w); });
+            if constexpr (F == F4 || F == F4C)
+                pf_run4<64, N>(xq, nt, [&](int i, const uint4& v) { mma_bf_wide(c[i], a0, v.x, v.y); }, [&](int i, const uint4& v) { mma_bf_wide(c[i], a1, v.z, v.w); });
+            else
+                pf_run4<64, N>(xq, nt, [&](int i, const uint4& v) { mma_bf(c[i], a0, v.x, v.y); }, [&](int i, const uint4& v) { mma_bf(c[i], a1, v.z, v.w); });
         }
     }
     float fa = (WOVEN ? F8_FIN : W::fin) * qa, fb = (WOVEN ? F8_FIN : W::fin) * qb;

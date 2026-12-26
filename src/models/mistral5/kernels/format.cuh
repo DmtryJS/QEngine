@@ -67,6 +67,14 @@ DI void mma_bf(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) 
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 #endif
 }
+// bf16 operands outside the fp16 range (scaled F4 prefill fragments): fp32 FMA on sm_75, the hardware bf16 mma elsewhere
+DI void mma_bf_wide(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    sm75::mma_bf16_wide(c, a, b0, b1);
+#else
+    mma_bf(c, a, b0, b1);
+#endif
+}
 DI void pair8(unsigned w, unsigned& a, unsigned& b) {   // half: v0 at bits 15, 13..7; v1 at 14, 6..0
     a = w & 0xBF80BF80u;
     b = ((w << 1) & 0x80008000u) | ((w << 7) & 0x3F803F80u);

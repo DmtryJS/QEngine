@@ -18,13 +18,31 @@ DI void mma_fp16(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a[2]), "r"(a[3]), "r"(b1));
 }
 
-// m16n8k16 bf16: no bf16 tensor core on Turing; the same fragment is evaluated with fp32 FMAs (exact for bf16 inputs:
-// a bf16 pair of a word is two floats with the low 16 bits cleared, and their product is exact in fp32)
-DI float bf16_dot_pair(float acc, unsigned a, unsigned b) {
+// m16n8k16 bf16: no bf16 tensor core on Turing, but the fragment layout is the fp16 one and every bf16 value in the fp16
+// range is exact in fp16 (bf16 has 8 significant bits, fp16 11), so widen the bf16 pairs to fp16 and use the fp16 tensor
+// core (2x m16n8k8, fp16 max 65504). A bf16 value too large for fp16 would become Inf; activations and weights stay far below.
+DI unsigned bf16x2_to_f16x2(unsigned w) {
+    const __half2 h = __floats2half2_rn(__uint_as_float(w << 16), __uint_as_float(w & 0xffff0000u));
+    return *reinterpret_cast<const unsigned*>(&h);
+}
+DI void mma_bf16(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
+    const unsigned f[4] = {bf16x2_to_f16x2(a[0]), bf16x2_to_f16x2(a[1]), bf16x2_to_f16x2(a[2]), bf16x2_to_f16x2(a[3])};
+    mma_fp16(c, f, bf16x2_to_f16x2(b0), bf16x2_to_f16x2(b1));
+}
+// B (activations) already in fp16 (converted once per chunk in the BF callers), A (weights) still bf16
+DI void mma_bf16_f16b(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
+    const unsigned f[4] = {bf16x2_to_f16x2(a[0]), bf16x2_to_f16x2(a[1]), bf16x2_to_f16x2(a[2]), bf16x2_to_f16x2(a[3])};
+    mma_fp16(c, f, b0, b1);
+}
+
+
+// Wide-range bf16 fallback (fp32 FMA): for operands that can exceed fp16 (the F4 prefill fragments carry a 2^63 scale,
+// kept in bf16's exponent range; decoded weights are far beyond 65504). Same fragment, same sequential order as before.
+DI float bf16_dot_pair_wide(float acc, unsigned a, unsigned b) {
     acc = fmaf(__uint_as_float(a << 16), __uint_as_float(b << 16), acc);
     return fmaf(__uint_as_float(a & 0xffff0000u), __uint_as_float(b & 0xffff0000u), acc);
 }
-DI void mma_bf16(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
+DI void mma_bf16_wide(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
     const int lane = threadIdx.x & 31, a_base = lane & ~3, b_base = 8 * (lane & 3);
     #pragma unroll
     for (int k = 0; k < 8; ++k) {
@@ -33,10 +51,10 @@ DI void mma_bf16(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1
         const unsigned b = k < 4 ? b0 : b1;
         const unsigned b_left = __shfl_sync(0xffffffffu, b, b_base + (k & 3));
         const unsigned b_right = __shfl_sync(0xffffffffu, b, b_base + 4 + (k & 3));
-        c[0] = bf16_dot_pair(c[0], a_top, b_left);
-        c[1] = bf16_dot_pair(c[1], a_top, b_right);
-        c[2] = bf16_dot_pair(c[2], a_bottom, b_left);
-        c[3] = bf16_dot_pair(c[3], a_bottom, b_right);
+        c[0] = bf16_dot_pair_wide(c[0], a_top, b_left);
+        c[1] = bf16_dot_pair_wide(c[1], a_top, b_right);
+        c[2] = bf16_dot_pair_wide(c[2], a_bottom, b_left);
+        c[3] = bf16_dot_pair_wide(c[3], a_bottom, b_right);
     }
 }
 
