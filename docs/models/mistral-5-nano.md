@@ -73,6 +73,37 @@ QEngine/server/run.sh 8080 --model "$PWD/models/Mistral-5-Nano"
   a computer with 64 GB or more.
 - Linux or [Windows](#windows), and an NVIDIA driver with CUDA 13.1 support, as for the other models.
 
+### Turing (sm_75): 2× CMP 50 HX 20 GB (fork)
+
+This fork adds an **sm_75 (Turing) port for Mistral 5 Nano** on 2× CMP 50 HX 20 GB cards (CUDA 13.0, driver 610.43.03).
+It is a separate build of its own, not part of the upstream three-card tuning:
+
+```bash
+ARCHS=75 NG=2 bash src/models/mistral5/build.sh   # -> build_mistral5_2/ (sets -DM5_SM75=1)
+```
+
+The port supplies `src/models/mistral5/kernels/sm75_compat.cuh` and Turing limits: `m16n8k16` fp16 via 2× `m16n8k8`,
+bf16 weights widen to fp16 tensor cores (`--gdp bf16`), INT8 via 4× `m8n8k16`, synchronous copies instead of `cp.async`,
+1024 threads and 64 KB shared memory per SM (shared-memory fallbacks for `k_pf_prep`, `k_pf_attn_h` and the catch-all GEMM shapes).
+The published checkpoint is read as is; `text_int8` and `text_bf16` match the reference 34/34 tokens.
+
+Server settings used on 2× CMP 50 HX (20 GiB each, no working P2P — host-staged ~3.2 GB/s):
+
+```bash
+QE_DEVICES=0,1 \
+M5_MTP=0 M5_LOOKUP=0 M5_KV=ram \
+M5_COLD_KEEP_GB=1.25 QE_RESERVE_GB=0.40 M5_KV_CACHE_ROWS=16384 \
+M5_COLD_AHEAD=64 M5_ROWS=8 M5_SLOTS=8 QE_READ_AHEAD=0 \
+server/run.sh 8081 --model /models/nemochonk-orig --vision 1 --vision-device cpu --mtp-k 0
+```
+
+Measured on that machine (one conversation, greedy; fast mode): **~105 tok/s server decode / ~121 tok/s engine**,
+**~2,240 tok/s server prefill / ~2,880 tok/s engine**; KV pool ~766K tokens in host RAM, 22 recently used cold experts kept
+in VRAM per MoE layer. Vision works on CPU (448×448 → `Red` in ~7.2 s) and needs no GPU VRAM. `M5_MTP=0` is intentional:
+MTP drafts do not pay for themselves with ~50 % cold experts. `M5_KV=split` is not enabled on this port: it still has a
+correctness flake in `check_cards` (the server uses `M5_KV=ram`). Turing constraints: 56 SMs (not 82), 1024 threads and
+64 KB shared memory per SM; the head-screen and INT8 expert kernels are the main remaining decode/prefill costs.
+
 **What works**
 
 - The same server and API as the other models: OpenAI `POST /v1/chat/completions` (streaming or not), Anthropic

@@ -49,6 +49,7 @@ and a source build targets the GPUs it finds (`-DCMAKE_CUDA_ARCHITECTURES` sets 
 | RTX 3000 | sm_86 | 3090: all tuning (82 SMs, tile shapes, split counts, memory budgets) targets it, and everything published here was measured on it. Community: 4× modded 3080 20 GB ([#9](https://github.com/bpx03/QEngine/issues/9)) |
 | RTX 4000 | sm_89 | community: 2× 4090 with Qwen4-35B-A3B ([#103](https://github.com/bpx03/QEngine/discussions/103)) |
 | RTX 5000 | sm_120 | community: 2× 5090 ([club-3090 #1826](https://github.com/noonghunna/club-3090/issues/1826)), 4× 5080 16 GB ([#13](https://github.com/bpx03/QEngine/issues/13)) |
+| RTX 2000 / CMP 50 HX | sm_75 | community fork: 2× CMP 50 HX 20 GB, Mistral 5 Nano 2-card sm_75 build, host-staged exchange (no P2P); ~105 tok/s decode, ~2,240 tok/s prefill on 2×20 GB ([model page](models/mistral-5-nano.md#turing-sm75-2-cmp-50-hx-20-gb-fork)) |
 
 The 4000 and 5000 series use the settings tuned for the 3090, so they may have speed left unused. What limits a card
 is its memory; see below.
@@ -74,6 +75,7 @@ How many cards each model runs on:
 | Inkling-2-Mini | 1 × 24 GB, or 2 with GPU P2P; compute capability 8.6 only | all in VRAM |
 | Mistral 5 Nano | 3 × 24 GB, or 2 with the [two-card build](models/mistral-5-nano.md#two-cards) (part of the experts in host RAM), or 4 × 16 GB and more with the [four-card build](models/mistral-5-nano.md#four-cards) (experimental); RTX 3000, 4000 and 5000 series (I test on RTX 3090 only) | tensor parallel, all in VRAM (K/V optionally in host RAM) |
 | Mistral 5 Nano | 1 × 24 GB plus 64 GB of host RAM or more, Linux only, with the [one-card build](models/mistral-5-nano.md#one-card); 12 and 16 GB cards calculated, never run | part of the experts and the K/V cache in host RAM; the processor computes some of the experts |
+| Mistral 5 Nano | 2 × 20 GB sm_75 (CMP 50 HX), fork-only [sm_75 build](models/mistral-5-nano.md#turing-sm75-2-cmp-50-hx-20-gb-fork) | partial experts in host RAM, K/V in host RAM (`M5_KV=ram`), MTP off (`M5_MTP=0`) |
 | Muse Glimmer 1.5 | 1 × 24 GB, or 2 or 3 from 16 GB; RTX 3000, 4000 and 5000 series (I test on RTX 3090 only) | all in VRAM; the cards share every layer, with or without P2P |
 
 **Smaller cards** (Flash-Next; measured on my 3090s with all but 12 GB or 8 GB of each card taken by another process

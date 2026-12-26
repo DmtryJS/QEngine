@@ -16,6 +16,10 @@ examples](#usage-examples) · [Documentation](#documentation) · [Buy me a coffe
 
 QEngine runs large language models on your own NVIDIA cards (RTX 3000, 4000 and 5000 series), on Linux and Windows.
 
+> **Fork note:** this fork adds a Turing **sm_75** build for Mistral 5 Nano on 2× CMP 50 HX 20 GB cards
+> (`ARCHS=75 NG=2`) and its server settings; see [Turing (sm_75) on the model page](docs/models/mistral-5-nano.md#turing-sm75-2-cmp-50-hx-20-gb-fork)
+> and [build instructions](docs/build.md#build).
+
 <p align="center">
   <a href="https://youtu.be/p_ROGwewRIw"><img src="docs/img/film-mistral-vs-glimmer.jpg" alt="Video: Mistral 5 Nano and Muse Glimmer 1.5 on one, two and three RTX 3090" width="640"></a>
   <br>
