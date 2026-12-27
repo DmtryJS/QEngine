@@ -897,6 +897,7 @@ void gemv_x_init() {
     CUDA_CHECK(cudaMalloc(&g_red[dev], kRedFloats * 4));
     CUDA_CHECK(cudaMalloc(&g_ctr[dev], kMaxGroups * 4));
     CUDA_CHECK(cudaMemset(g_ctr[dev], 0, kMaxGroups * 4));
+    if (qe_shared_memory_limit() < 99 * 1024) return;  // only the per-tile kernel is used on this device (sm_75)
     set_attr<2>(); set_attr<3>(); set_attr<4>(); set_attr<5>(); set_attr<6>(); set_attr<7>(); set_attr<8>();
 }
 
@@ -920,7 +921,12 @@ bool gemv_w4hx(const W4& w, const __half* xh, int ldx, float* y, int ldy, int m,
     // out) the per-tile kernel (2), wider ones the staged one (0, S = 3); 25..32 rows (called from gemv_w4h
     // for >= 352 tiles): tile pairs (3).
     static const int mode_env = env_int("QE_W4HX_MODE", -1);
-    const int mode = mode_env >= 0 ? mode_env : m <= 32 ? 3 : tiles <= 320 ? 2 : 0;
+    const int limit = qe_shared_memory_limit();
+    int mode = mode_env >= 0 ? mode_env : m <= 32 ? 3 : tiles <= 320 ? 2 : 0;
+    if (limit < 99 * 1024) {  // sm_75 (64 KB opt-in): per-tile kernel only, no dynamic shared memory
+        if (nw > 5) return false;
+        mode = 2;
+    }
     const int s_env = env_int("QE_W4HX_S", mode_env < 0 ? 3 : 4);
     if (mode == 5) {  // one CTA per SM, whole K, TT tiles
         const int TT = (tiles + sm_count_x() - 1) / sm_count_x();

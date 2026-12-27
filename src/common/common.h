@@ -38,6 +38,13 @@ void qe_fatal_begin();
         if (err__ != cudaSuccess) qe_fatal_cuda(err__, __FILE__, __LINE__); \
     } while (0)
 
+inline int qe_shared_memory_limit() {
+    int device, limit;
+    CUDA_CHECK(cudaGetDevice(&device));
+    CUDA_CHECK(cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+    return limit;
+}
+
 #define CHECK(cond, ...)                                                       \
     do {                                                                       \
         if (!(cond)) {                                                         \

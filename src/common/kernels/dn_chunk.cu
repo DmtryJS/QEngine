@@ -1372,7 +1372,16 @@ int dn_chunk_min() {
     return v;
 }
 
+bool dn_chunk_supported() {
+    static thread_local const bool ok = [] {
+        const size_t lim = (size_t)qe_shared_memory_limit();
+        return kPrepSmem <= lim && kPrep2Smem <= lim && kScanSmem <= lim && scan_smem<32>() <= lim && scan_smem<16>() <= lim;
+    }();
+    return ok;
+}
+
 void dn_chunk_init() {
+    if (!dn_chunk_supported()) return;  // sm_75 (64 KB opt-in): the recurrent k_dn_rec_d path is used instead
     CUDA_CHECK(cudaFuncSetAttribute(dn_chunk_prep_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                     (int)kPrepSmem));
     CUDA_CHECK(cudaFuncSetAttribute(dn_chunk_prep_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize,

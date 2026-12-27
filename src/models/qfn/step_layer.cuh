@@ -217,7 +217,7 @@ bool Worker::gdn_pf_unit_out(int m) const {
     static const int cmin = env_int("FLASH_DN_CHUNK", 64);
     static const bool dnf = env_int("FLASH_DNF", 1) != 0;
     static const bool dno8 = env_int("FLASH_DNO8", 0) != 0;
-    return dnf && !dno8 && cmin > 0 && m >= cmin && dn_ab_ld(vl) == 2 * vl;
+    return dnf && !dno8 && cmin > 0 && m >= cmin && dn_ab_ld(vl) == 2 * vl && ::dn_chunk_supported();
 }
 void Worker::gdn(Layer& L, int li, int pos, int m) {
     (void)li; (void)pos;
@@ -250,7 +250,7 @@ void Worker::gdn(Layer& L, int li, int pos, int m) {
         static const int dnf_prep2 = env_int("QE_DNF_PREP2", 0);
 #endif
         static const bool dnf_chk = env_int("QE_DNF_CHECK", 0) != 0;
-        if (dnf && cmin > 0 && m >= cmin && dn_ab_ld(vl) == 2 * vl) {
+        if (dnf && cmin > 0 && m >= cmin && dn_ab_ld(vl) == 2 * vl && ::dn_chunk_supported()) {
             float* o = gates_;
             k_dn_rec_d<<<dim3(vl, 16), 128, 0, st_>>>(cv, ch, kl, vl, p_.k0, p_.v0, proj2_, L.A, L.dtb, L.S, L.rec_pend,
                                                        posd_ + 1, stepc_, o, 0, true);
@@ -338,7 +338,7 @@ void Worker::gdn(Layer& L, int li, int pos, int m) {
         } else
         k_dn_conv_d<<<(ch + 255) / 256, 256, 0, st_>>>(proj_, ld, ch, L.conv_w, L.conv_hist, L.conv_pend, posd_ + 1, cv, m, true);
         float* o = gates_;
-        if (cmin > 0 && m >= cmin) {  // chunked (WY) delta rule on tensor cores (dn_chunk.cu of the 27B engine)
+        if (cmin > 0 && m >= cmin && ::dn_chunk_supported()) {  // chunked (WY) delta rule on tensor cores (dn_chunk.cu of the 27B engine)
             // rows of a previous forward still pending: commit them first (m = 0: commit + state write only)
             k_dn_rec_d<<<dim3(vl, 16), 128, 0, st_>>>(cv, ch, kl, vl, p_.k0, p_.v0, proj2_, L.A, L.dtb, L.S, L.rec_pend,
                                                        posd_ + 1, stepc_, o, 0, true);
@@ -710,9 +710,9 @@ void Worker::qsa(Layer& L, int li, int pos, int m) {
                         L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
                 else if (ist && (pf_ ? itc : idx_tc_dec()))  // (and more than 8 decode rows under FLASH_IDX_TC_DEC)
                     k_idx_score_mma<<<dim3((lbmax + IT_BLK - 1) / IT_BLK, (mr + IT_ROWS - 1) / IT_ROWS), 256, IT_SMEM, st_>>>(L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
-                else if (ist && mr > 8)  // rows x blocks tiles: keys read once per 16 rows
+                else if (ist && mr > 8 && IS_SMEM <= (size_t)qe_shared_memory_limit())  // rows x blocks tiles: keys read once per 16 rows
                     k_idx_score_t<<<dim3((lbmax + IS_BLK - 1) / IS_BLK, (mr + IS_ROWS - 1) / IS_ROWS), 256, IS_SMEM, st_>>>(L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
-                else if (ist && mr >= 2 && idx_tile_dec())  // [e-idxtile] decode rows: tiles of 4 / 8 rows, keys read once
+                else if (ist && mr >= 2 && idx_tile_dec() && IS_SMEM <= (size_t)qe_shared_memory_limit())  // [e-idxtile] decode rows: tiles of 4 / 8 rows, keys read once
                     (mr <= 4 ? k_idx_score_t<4> : k_idx_score_t<8>)<<<dim3((lbmax + IS_BLK - 1) / IS_BLK, 1), 256, IS_SMEM, st_>>>(L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
                 else
                 k_idx_score<<<dim3((lbmax + 255) / 256, mr), 256, 0, st_>>>(L.ikb, iq, pp, p_, lbmax, iscore_, nullptr, rbcur_);
@@ -835,7 +835,7 @@ void Worker::qsa(Layer& L, int li, int pos, int m) {
             static const bool tc_k = env_int("FLASH_ATTN_TC", 1);
             if (tc_k && !sel_on_ && mr > 8 && !dinv) {  // prefill chunk without block selection: tensor cores
                 static const int tcv = env_int("FLASH_ATTN_TC", 2);
-                if (tcv == 2) {  // 2 heads x 32 rows per block, fast fp8 widening, Q in registers
+                if (tcv == 2 || TA_SMEM > (size_t)qe_shared_memory_limit()) {  // 2 heads x 32 rows per block, fast fp8 widening, Q in registers
                     AttnDst d{};
                     d.o[0] = attn_x_;
                     auto tf = kv4_ ? (x16 ? k_qsa_attn_tc2<2, true, true> : k_qsa_attn_tc2<2, false, true>)
@@ -866,7 +866,8 @@ void Worker::qsa(Layer& L, int li, int pos, int m) {
                 // 32K 8,064 vs 8,067 / 8,312 vs 8,270 tok/s, 4 x 12K in shared batches clean)
                 static const bool qpf_ce_on = env_int("FLASH_QPF_CE", 1);
                 const bool ce_x = xstage_ && comm_.xfer == kXferCE;
-                if (pfsel && !pfdec_ && pf_ && sel_on_ && mr > DECM && std::min(pfs, attn_split_) >= 1 && (!ce_x || qpf_ce_on)) {
+                if (pfsel && !pfdec_ && pf_ && sel_on_ && mr > DECM && std::min(pfs, attn_split_) >= 1 && (!ce_x || qpf_ce_on) &&
+                    qpf_smem(lbmax) <= (size_t)qe_shared_memory_limit()) {
                     const int S = std::min(pfs, attn_split_);
                     for (int z = 1; z < S; z++) d.o[z] = attn_spl_ + (size_t)(z - 1) * XROWS * NQ * (HD + 2);
                     const size_t smem = qpf_smem(lbmax);
@@ -910,7 +911,7 @@ void Worker::qsa(Layer& L, int li, int pos, int m) {
                 // Off when another rank of this TP group shares the card (TP4 on 3 cards): KV1 blocks spin on the peers'
                 // q flags and take every SM's registers, so the same-card peer's q producer could not run (review M1).
                 qd_kv1_decide();
-                const bool kv1 = qd_kv1_ && (mr > DECM || kv1_dec(mr));
+                const bool kv1 = QD_SMEM > (size_t)qe_shared_memory_limit() || (qd_kv1_ && (mr > DECM || kv1_dec(mr)));
                 // [q4pf-rowt] one rank, FP8, prefill rows: the transposed-MMA form of the KV1 kernel (8 q heads per kv head
                 // fill the n8 of m16n8k16 instead of half of a 16-row tile); FLASH_QSA_ROWT=0 off (default on in the Qwen4 build)
 #ifdef QE_Q35  // (the kernels exist only in the Qwen4 build: 8 q heads per kv head; review H1)
@@ -966,7 +967,8 @@ void Worker::qsa(Layer& L, int li, int pos, int m) {
                 if (S > 1 && mcomb && p_.ngpu == 1 && !pf_ && mr <= DECM) { for (int z = 0; z < 8; z++) mld_[z] = d.o[z]; mls_ = S; }
                 else if (S > 1) k_attn_merge<<<dim3(NQ, mr), HD, 0, st_>>>(d, S, ps);
                 static const bool qcmp = env_int("FLASH_QPF_CMP", 0);
-                if (qcmp && !kv4_ && pf_ && sel_on_ && mr > DECM && attnB_ && S == 1) {  // debug: k_qsa_pfsel shadow vs k_qsa_dec (eager)
+                if (qcmp && !kv4_ && pf_ && sel_on_ && mr > DECM && attnB_ && S == 1 &&
+                    qpf_smem(lbmax) <= (size_t)qe_shared_memory_limit()) {  // debug: k_qsa_pfsel shadow vs k_qsa_dec (eager)
                     const size_t smem = qpf_smem(lbmax);
                     CUDA_CHECK(cudaFuncSetAttribute(k_qsa_pfsel<true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem));
                     AttnDst d2{};

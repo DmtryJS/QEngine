@@ -481,9 +481,9 @@ __global__ void __launch_bounds__(kMaxThreads) skinny_w4h_kernel(
 }
 
 template <int NT, int S>
-void set_attr_h() {
+void set_attr_h(int limit) {
     CUDA_CHECK(cudaFuncSetAttribute(skinny_w4h_kernel<NT, S>,
-                                    cudaFuncAttributeMaxDynamicSharedMemorySize, kMaxSmem));
+                                    cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
 }
 template <int NT, int S>
 void launch_skinny_h(const W4& w, const __half* xh, int ldx, float* y, int ldy, int m, int tiles,
@@ -500,9 +500,9 @@ int skinny_env(const char* name, int def) {
 
 
 template <int NT, int S>
-void set_attr() {
+void set_attr(int limit) {
     CUDA_CHECK(cudaFuncSetAttribute(skinny_w4_kernel<NT, S>,
-                                    cudaFuncAttributeMaxDynamicSharedMemorySize, kMaxSmem));
+                                    cudaFuncAttributeMaxDynamicSharedMemorySize, limit));
 }
 
 template <int NT, int S>
@@ -542,19 +542,20 @@ int build_warps(int TPB, int nw, SkinnyWarps& wt) {
 
 // Per-device one-time setup (opt-in shared memory); must run outside stream capture.
 void skinny_init() {
+    const int limit = std::min(kMaxSmem, qe_shared_memory_limit() - 1024);
     static bool done[16] = {};
     int dev;
     CUDA_CHECK(cudaGetDevice(&dev));
     if (done[dev]) return;
     done[dev] = true;
-    set_attr<1, 3>(); set_attr<1, 4>(); set_attr<1, 6>();
-    set_attr<2, 3>(); set_attr<2, 4>(); set_attr<2, 6>();
-    set_attr<3, 3>(); set_attr<3, 4>(); set_attr<3, 6>();
-    set_attr<4, 3>(); set_attr<4, 4>(); set_attr<4, 6>();
-    set_attr_h<1, 3>(); set_attr_h<1, 4>(); set_attr_h<1, 6>();
-    set_attr_h<2, 3>(); set_attr_h<2, 4>(); set_attr_h<2, 6>();
-    set_attr_h<3, 3>(); set_attr_h<3, 4>(); set_attr_h<3, 6>();
-    set_attr_h<4, 3>(); set_attr_h<4, 4>(); set_attr_h<4, 6>();
+    set_attr<1, 3>(limit); set_attr<1, 4>(limit); set_attr<1, 6>(limit);
+    set_attr<2, 3>(limit); set_attr<2, 4>(limit); set_attr<2, 6>(limit);
+    set_attr<3, 3>(limit); set_attr<3, 4>(limit); set_attr<3, 6>(limit);
+    set_attr<4, 3>(limit); set_attr<4, 4>(limit); set_attr<4, 6>(limit);
+    set_attr_h<1, 3>(limit); set_attr_h<1, 4>(limit); set_attr_h<1, 6>(limit);
+    set_attr_h<2, 3>(limit); set_attr_h<2, 4>(limit); set_attr_h<2, 6>(limit);
+    set_attr_h<3, 3>(limit); set_attr_h<3, 4>(limit); set_attr_h<3, 6>(limit);
+    set_attr_h<4, 3>(limit); set_attr_h<4, 4>(limit); set_attr_h<4, 6>(limit);
 }
 
 // Engine policy: on by default (QE_SKINNY=0 disables) for m >= QE_SKINNY_MIN_M (17) rows on matrices
@@ -582,10 +583,11 @@ bool skinny_w4(const W4& w, const bf16* x, int ldx, float* y, int ldy, int m, cu
     for (int ww = 0; ww < nw; ww++) L = std::max(L, 2 * ((ww + 1) * groups / nw - ww * groups / nw));
     const size_t stage = (size_t)nw * 8 * NT * kRowBytes;
     const size_t red = (size_t)nw * TPB * NT * 4 * 32 * sizeof(float);
+    const int limit = std::min(kMaxSmem, qe_shared_memory_limit() - 1024);
     int S = s_env ? std::min(6, std::max(3, s_env)) : 4;
-    while (S > 3 && S * stage > kMaxSmem) S = S == 6 ? 4 : 3;
+    while (S > 3 && S * stage > limit) S = S == 6 ? 4 : 3;
     const size_t smem = std::max(S * stage, red);
-    if (smem > kMaxSmem) return false;
+    if (smem > limit) return false;
 #define QE_SK(NT_, S_) launch_skinny<NT_, S_>(w, x, ldx, y, ldy, m, tiles, TPB, nw, warps, wt, L, smem, st)
 #define QE_SKS(NT_) if (S == 6) QE_SK(NT_, 6); else if (S == 4) QE_SK(NT_, 4); else QE_SK(NT_, 3)
     switch (NT) {
@@ -617,10 +619,11 @@ bool skinny_w4h(const W4& w, const __half* xh, int ldx, float* y, int ldy, int m
     for (int ww = 0; ww < nw; ww++) L = std::max(L, 2 * ((ww + 1) * groups / nw - ww * groups / nw));
     const size_t stage = (size_t)nw * 8 * NT * kRowBytes;
     const size_t red = (size_t)nw * TPB * NT * 4 * 32 * sizeof(float);
+    const int limit = std::min(kMaxSmem, qe_shared_memory_limit() - 1024);
     int S = s_env ? std::min(6, std::max(3, s_env)) : 4;
-    while (S > 3 && S * stage > kMaxSmem) S = S == 6 ? 4 : 3;
+    while (S > 3 && S * stage > limit) S = S == 6 ? 4 : 3;
     const size_t smem = std::max(S * stage, red);
-    if (smem > kMaxSmem) return false;
+    if (smem > limit) return false;
 #define QE_SKH(NT_, S_) launch_skinny_h<NT_, S_>(w, xh, ldx, y, ldy, m, tiles, TPB, nw, warps, wt, L, smem, st, yh, ldyh)
 #define QE_SKHS(NT_) if (S == 6) QE_SKH(NT_, 6); else if (S == 4) QE_SKH(NT_, 4); else QE_SKH(NT_, 3)
     switch (NT) {

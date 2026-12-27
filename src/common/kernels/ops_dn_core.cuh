@@ -687,6 +687,7 @@ static bool dn_core3_seg(const DnSegs& g, const float* cv, int ch, const DeltaSh
     static int nsm = 0;
     int dev;
     CUDA_CHECK(cudaGetDevice(&dev));
+    if (smem > 64 * 1024 || (size_t)qe_shared_memory_limit() < smem) return false;  // (review L1: the next kernel of the chain)
     if (!(opted.load() & (1u << dev))) {
         int n;
         CUDA_CHECK(cudaDeviceGetAttribute(&n, cudaDevAttrMultiProcessorCount, dev));
@@ -695,7 +696,6 @@ static bool dn_core3_seg(const DnSegs& g, const float* cv, int ch, const DeltaSh
         CUDA_CHECK(cudaFuncSetAttribute(dn_core3_kernel<20>, cudaFuncAttributeMaxDynamicSharedMemorySize, 64 * 1024));
         opted.fetch_or(1u << dev);
     }
-    if (smem > 64 * 1024) return false;  // (review L1: the next kernel of the chain)
     int bps = 0;
     CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&bps, pad ? dn_core3_kernel<20> : dn_core3_kernel<16>, 128, smem));
     if (env_set("QE_DN_CORE3_BPS")) bps = std::min(bps, env_int("QE_DN_CORE3_BPS", bps));
