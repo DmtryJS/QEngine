@@ -1,0 +1,257 @@
+// Turing (sm_75) fallbacks for the sm_80+ instructions used by the shared kernels and the Flash-Next/Qwen4 engine.
+// Adapted from the port in DmtryJS/QEngine sm75-mistral5 and rjohny55/QEngine release/neithos-v2.3.0 (MIT).
+// Every wrapper keeps the Ampere path verbatim behind `#if __CUDA_ARCH__ < 800`; on sm_80+ nothing changes.
+// Include this file at file scope (not inside a namespace): call sites use `qe::cuda_compat::...`.
+#pragma once
+
+#include <cstdint>
+#include <cuda_fp16.h>
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+#include <cuda/atomic>
+#endif
+
+namespace qe::cuda_compat {
+
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+
+// m16n8k16 fp16: the Ampere fragment is two consecutive Turing K=8 fragments.
+__device__ __forceinline__ void mma_fp16(float& c0, float& c1, float& c2, float& c3,
+                                        uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                        uint32_t b0, uint32_t b1) {
+    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};"
+                 : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3) : "r"(a0), "r"(a1), "r"(b0));
+    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};"
+                 : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3) : "r"(a2), "r"(a3), "r"(b1));
+}
+
+// m16n8k16 fp16 with the accumulator in half pairs (f16.f16.f16.f16).
+__device__ __forceinline__ void mma_fp16_packed(uint32_t& c01, uint32_t& c23,
+                                               uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                               uint32_t b0, uint32_t b1) {
+    const float2 top = __half22float2(__half2_raw{uint16_t(c01), uint16_t(c01 >> 16)});
+    const float2 bottom = __half22float2(__half2_raw{uint16_t(c23), uint16_t(c23 >> 16)});
+    float c0 = top.x, c1 = top.y, c2 = bottom.x, c3 = bottom.y;
+    mma_fp16(c0, c1, c2, c3, a0, a1, a2, a3, b0, b1);
+    const __half2_raw packed_top = __floats2half2_rn(c0, c1);
+    const __half2_raw packed_bottom = __floats2half2_rn(c2, c3);
+    c01 = uint32_t(packed_top.x) | (uint32_t(packed_top.y) << 16);
+    c23 = uint32_t(packed_bottom.x) | (uint32_t(packed_bottom.y) << 16);
+}
+
+__device__ __forceinline__ float bf16_dot_pair(float acc, uint32_t a, uint32_t b) {
+    acc = fmaf(__uint_as_float(a << 16), __uint_as_float(b << 16), acc);
+    return fmaf(__uint_as_float(a & 0xffff0000u), __uint_as_float(b & 0xffff0000u), acc);
+}
+
+// m16n8k16 bf16: no bf16 tensor core on Turing, and the fragments may exceed the fp16 range (large scales),
+// so evaluate the same fragment with FP32 FMAs to keep the bf16 exponent range.
+__device__ __forceinline__ void mma_bf16(float& c0, float& c1, float& c2, float& c3,
+                                        uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                        uint32_t b0, uint32_t b1) {
+    unsigned lane;
+    asm("mov.u32 %0, %%laneid;" : "=r"(lane));
+    const int a_base = lane & ~3;
+    const int b_base = 8 * (lane & 3);
+    #pragma unroll
+    for (int k = 0; k < 8; ++k) {
+        const uint32_t a_top = __shfl_sync(0xffffffff, k < 4 ? a0 : a2, a_base + (k & 3));
+        const uint32_t a_bottom = __shfl_sync(0xffffffff, k < 4 ? a1 : a3, a_base + (k & 3));
+        const uint32_t b = k < 4 ? b0 : b1;
+        const uint32_t b_left = __shfl_sync(0xffffffff, b, b_base + (k & 3));
+        const uint32_t b_right = __shfl_sync(0xffffffff, b, b_base + 4 + (k & 3));
+        c0 = bf16_dot_pair(c0, a_top, b_left);
+        c1 = bf16_dot_pair(c1, a_top, b_right);
+        c2 = bf16_dot_pair(c2, a_bottom, b_left);
+        c3 = bf16_dot_pair(c3, a_bottom, b_right);
+    }
+}
+
+// m16n8k32 s8 x s8/u8: four m8n8k16 int8 tiles.
+template <bool UnsignedB, typename Acc>
+__device__ __forceinline__ void mma_int8_tile(Acc& c0, Acc& c1, uint32_t a, uint32_t b) {
+    if constexpr (UnsignedB) {
+        asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.u8.s32 "
+                     "{%0,%1}, {%2}, {%3}, {%0,%1};"
+                     : "+r"(c0), "+r"(c1) : "r"(a), "r"(b));
+    } else {
+        asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 "
+                     "{%0,%1}, {%2}, {%3}, {%0,%1};"
+                     : "+r"(c0), "+r"(c1) : "r"(a), "r"(b));
+    }
+}
+
+template <bool UnsignedB, typename Acc>
+__device__ __forceinline__ void mma_int8(Acc& c0, Acc& c1, Acc& c2, Acc& c3,
+                                        uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                        uint32_t b0, uint32_t b1) {
+    mma_int8_tile<UnsignedB>(c0, c1, a0, b0);
+    mma_int8_tile<UnsignedB>(c2, c3, a1, b0);
+    mma_int8_tile<UnsignedB>(c0, c1, a2, b1);
+    mma_int8_tile<UnsignedB>(c2, c3, a3, b1);
+}
+
+// cp.async: synchronous shared store with the same zero-fill semantics; commit/wait become memory barriers.
+template <int Bytes, typename Address>
+__device__ __forceinline__ void copy_to_shared(unsigned dest, Address source, unsigned valid = Bytes) {
+    auto* dst = reinterpret_cast<uint32_t*>(__cvta_shared_to_generic(dest));
+    const auto* src = reinterpret_cast<const uint32_t*>(source);
+    #pragma unroll
+    for (int offset = 0; offset < Bytes; offset += sizeof(uint32_t)) {
+        dst[offset / sizeof(uint32_t)] =
+            valid > unsigned(offset) ? src[offset / sizeof(uint32_t)] : 0;
+    }
+}
+
+__device__ __forceinline__ void copy_commit() { asm volatile("" ::: "memory"); }
+
+template <int Groups>
+__device__ __forceinline__ void copy_wait() { asm volatile("" ::: "memory"); }
+
+__device__ __forceinline__ void copy_wait_all() { asm volatile("" ::: "memory"); }
+
+// mbarrier: 8-byte slot per barrier, the low word holds the phase bit, arrival count and remaining arrivals.
+using Barrier = cuda::atomic_ref<uint32_t, cuda::thread_scope_block>;
+
+__device__ __forceinline__ Barrier barrier_at(unsigned addr) {
+    return Barrier(*reinterpret_cast<uint32_t*>(__cvta_shared_to_generic(addr)));
+}
+
+__device__ __forceinline__ void barrier_init(unsigned addr, unsigned count) {
+    barrier_at(addr).store((count << 16) | count, cuda::memory_order_relaxed);
+}
+
+__device__ __forceinline__ void barrier_arrive(unsigned addr) {
+    constexpr uint32_t phase = 0x80000000u;
+    auto barrier = barrier_at(addr);
+    uint32_t state = barrier.load(cuda::memory_order_relaxed);
+    uint32_t next;
+    do {
+        next = state - 1;
+        if ((state & 0xffffu) == 1) {
+            next = ((state ^ phase) & 0xffff0000u) | ((state >> 16) & 0x7fffu);
+        }
+    } while (!barrier.compare_exchange_weak(state, next, cuda::memory_order_acq_rel,
+                                             cuda::memory_order_relaxed));
+}
+
+__device__ __forceinline__ bool barrier_ready(unsigned addr, unsigned parity) {
+    return (barrier_at(addr).load(cuda::memory_order_acquire) >> 31) != parity;
+}
+
+__device__ __forceinline__ void barrier_arrive_after_copy(unsigned addr) { barrier_arrive(addr); }
+
+// __reduce_max_sync / __reduce_min_sync: warp shuffle reduction.
+template <bool Max, typename T>
+__device__ __forceinline__ T warp_extreme(T value) {
+    #pragma unroll
+    for (int bit = 16; bit > 0; bit /= 2) {
+        const T peer = __shfl_xor_sync(0xffffffffu, value, bit);
+        value = Max ? max(value, peer) : min(value, peer);
+    }
+    return value;
+}
+
+__device__ __forceinline__ void prefetch_l2(const void* address) {
+    asm volatile("prefetch.global.L2 [%0];" :: "l"(address));
+}
+
+#else  // sm_80+
+
+__device__ __forceinline__ void mma_fp16(float& c0, float& c1, float& c2, float& c3,
+                                        uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                        uint32_t b0, uint32_t b1) {
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                 : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3)
+                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+}
+
+__device__ __forceinline__ void mma_fp16_packed(uint32_t& c01, uint32_t& c23,
+                                               uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                               uint32_t b0, uint32_t b1) {
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 "
+                 "{%0,%1}, {%2,%3,%4,%5}, {%6,%7}, {%0,%1};"
+                 : "+r"(c01), "+r"(c23)
+                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+}
+
+__device__ __forceinline__ void mma_bf16(float& c0, float& c1, float& c2, float& c3,
+                                        uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                        uint32_t b0, uint32_t b1) {
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                 : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3)
+                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+}
+
+template <bool UnsignedB, typename Acc>
+__device__ __forceinline__ void mma_int8(Acc& c0, Acc& c1, Acc& c2, Acc& c3,
+                                        uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                        uint32_t b0, uint32_t b1) {
+    if constexpr (UnsignedB) {
+        asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.u8.s32 "
+                     "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                     : "+r"(c0), "+r"(c1), "+r"(c2), "+r"(c3)
+                     : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+    } else {
+        asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 "
+                     "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                     : "+r"(c0), "+r"(c1), "+r"(c2), "+r"(c3)
+                     : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+    }
+}
+
+template <int Bytes, typename Address>
+__device__ __forceinline__ void copy_to_shared(unsigned dest, Address source, unsigned valid = Bytes) {
+    if constexpr (Bytes == 16) {
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;"
+                     :: "r"(dest), "l"(source), "r"(valid) : "memory");
+    } else {
+        static_assert(Bytes == 4 || Bytes == 8);
+        asm volatile("cp.async.ca.shared.global [%0], [%1], %2, %3;"
+                     :: "r"(dest), "l"(source), "n"(Bytes), "r"(valid) : "memory");
+    }
+}
+
+__device__ __forceinline__ void copy_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
+
+template <int Groups>
+__device__ __forceinline__ void copy_wait() { asm volatile("cp.async.wait_group %0;" :: "n"(Groups) : "memory"); }
+
+__device__ __forceinline__ void copy_wait_all() { asm volatile("cp.async.wait_all;" ::: "memory"); }
+
+template <bool Max, typename T>
+__device__ __forceinline__ T warp_extreme(T value) {
+    if constexpr (Max) return __reduce_max_sync(0xffffffffu, value);
+    else return __reduce_min_sync(0xffffffffu, value);
+}
+
+__device__ __forceinline__ void prefetch_l2(const void* address) {
+    asm volatile("prefetch.global.L2::evict_last [%0];" :: "l"(address));
+}
+
+__device__ __forceinline__ void barrier_init(unsigned addr, unsigned count) {
+    asm volatile("mbarrier.init.shared.b64 [%0], %1;" :: "r"(addr), "r"(count) : "memory");
+}
+
+__device__ __forceinline__ void barrier_arrive(unsigned addr) {
+    asm volatile("mbarrier.arrive.shared.b64 _, [%0];" :: "r"(addr) : "memory");
+}
+
+__device__ __forceinline__ void barrier_arrive_after_copy(unsigned addr) {
+    asm volatile("cp.async.mbarrier.arrive.noinc.shared.b64 [%0];" :: "r"(addr) : "memory");
+}
+
+__device__ __forceinline__ bool barrier_ready(unsigned addr, unsigned parity) {
+    unsigned ready;
+    asm volatile("{ .reg .pred p; mbarrier.test_wait.parity.shared.b64 p, [%1], %2; "
+                 "selp.u32 %0, 1, 0, p; }"
+                 : "=r"(ready) : "r"(addr), "r"(parity) : "memory");
+    return ready != 0;
+}
+
+#endif
+
+}  // namespace qe::cuda_compat

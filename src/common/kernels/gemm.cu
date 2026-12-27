@@ -24,7 +24,8 @@
 // [gemm-src-key] a new local header with kernel code must also go into QE_GEMM_SRC_FILES (CMakeLists.txt)
 #include "gemv.cuh"
 #include "q8_layout.h"
-#include "gemm_tune_key.h"  // (the tuning table's key: host code only, not in QE_GEMM_SRC_FILES)
+#include "gemm_tune_key.h"
+#include "cuda_compat.cuh"  // (the tuning table's key: host code only, not in QE_GEMM_SRC_FILES)
 
 #include "gemm_w4.cuh"  //@piece
 #include "gemm_w4a8.cuh"  //@piece

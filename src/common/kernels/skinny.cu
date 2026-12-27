@@ -14,6 +14,7 @@
 // are added in order w = 0..nw-1 at the end. Weights are dequantized exactly as in the GEMV.
 #include "../env.h"
 #include "gemv.cuh"
+#include "cuda_compat.cuh"
 #include "gemv_h16.cuh"
 
 namespace {
@@ -27,11 +28,7 @@ __device__ __forceinline__ uint4 ldg_stream(const uint4* p) {
 }
 
 __device__ __forceinline__ void mma_bf16(float c[4], const uint32_t a[4], uint32_t b0, uint32_t b1) {
-    asm volatile(
-        "mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, "
-        "{%8,%9}, {%0,%1,%2,%3};"
-        : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
-        : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+    ::qe::cuda_compat::mma_bf16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 
 __device__ __forceinline__ void dequant_w4(uint32_t q, uint32_t a[4]) {
@@ -48,11 +45,11 @@ __device__ __forceinline__ void dequant_w4(uint32_t q, uint32_t a[4]) {
 __device__ __forceinline__ float silu_f(float x) { return x / (1.f + __expf(-x)); }
 
 __device__ __forceinline__ void cp_async16(unsigned smem, const void* gmem) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(smem), "l"(gmem));
+    ::qe::cuda_compat::copy_to_shared<16>(smem, gmem);
 }
-__device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;"); }
+__device__ __forceinline__ void cp_async_commit() { ::qe::cuda_compat::copy_commit(); }
 template <int N>
-__device__ __forceinline__ void cp_async_wait() { asm volatile("cp.async.wait_group %0;" ::"n"(N)); }
+__device__ __forceinline__ void cp_async_wait() { ::qe::cuda_compat::copy_wait<N>(); }
 
 __device__ __forceinline__ void ldmatrix_x4(uint32_t r[4], unsigned s) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"

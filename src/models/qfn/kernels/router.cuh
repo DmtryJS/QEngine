@@ -144,7 +144,7 @@ __global__ void __launch_bounds__(NE) k_route2(const float* __restrict__ lg, int
         // per warp: top-10 by redux.sync max on order-preserving keys; ties -> lowest lane (= lowest index)
         unsigned key = fkey(x);
         for (int k = 0; k < TOPK; k++) {
-            const unsigned M = __reduce_max_sync(0xffffffffu, key);
+            const unsigned M = ::qe::cuda_compat::warp_extreme<true>(key);
             const unsigned b = __ballot_sync(0xffffffffu, key == M);
             const int l = __ffs(b) - 1;
             if (lane == l) key = 0u;
@@ -163,8 +163,8 @@ __global__ void __launch_bounds__(NE) k_route2(const float* __restrict__ lg, int
 #pragma unroll
                 for (int j = 0; j < RL2; j++)
                     if (lk[j] > bk || (lk[j] == bk && li[j] < bi)) { bk = lk[j]; bi = li[j]; }
-                const unsigned M = __reduce_max_sync(0xffffffffu, bk);
-                const int I = (int)__reduce_min_sync(0xffffffffu, bk == M ? (unsigned)bi : 0xffffffffu);
+                const unsigned M = ::qe::cuda_compat::warp_extreme<true>(bk);
+                const int I = (int)::qe::cuda_compat::warp_extreme<false>(bk == M ? (unsigned)bi : 0xffffffffu);
 #pragma unroll
                 for (int j = 0; j < RL2; j++) if (lk[j] == M && li[j] == I) lk[j] = 0u;
                 const float v = kfloat(M);
@@ -244,7 +244,7 @@ __global__ void __launch_bounds__(512) k_route3(const float* __restrict__ lg, in
     for (int sp = 0; sp < nsplit; sp++) x += lg[((size_t)sp * MAXM + t) * RROWS + e];
     unsigned key = fkey(x);
     for (int k = 0; k < TOPK; k++) {
-        const unsigned M = __reduce_max_sync(0xffffffffu, key);
+        const unsigned M = ::qe::cuda_compat::warp_extreme<true>(key);
         const unsigned b = __ballot_sync(0xffffffffu, key == M);
         const int l = __ffs(b) - 1;
         if (lane == l) key = 0u;
@@ -367,7 +367,7 @@ __global__ void __launch_bounds__(NE) k_topk_rows(const float* __restrict__ lg, 
     // smem) compared by every thread (ties: lower index) - one barrier per round
     unsigned key = fkey(x);
     for (int k = 0; k < TOPK; k++) {
-        const unsigned M = __reduce_max_sync(0xffffffffu, key);
+        const unsigned M = ::qe::cuda_compat::warp_extreme<true>(key);
         const int l = __ffs(__ballot_sync(0xffffffffu, key == M)) - 1;
         if (lane == 0) { ck[(k & 1) * NWE + warp] = M; ci2[(k & 1) * NWE + warp] = warp * 32 + l; }
         __syncthreads();
@@ -745,8 +745,8 @@ __global__ void __launch_bounds__(512) k_route_f(const uint4* __restrict__ q, co
         float myv = 0.f, top = 0.f;
         int myi = 0;
         for (int k = 0; k < TOPK; k++) {
-            const unsigned M = __reduce_max_sync(0xffffffffu, lm);
-            const unsigned I = __reduce_min_sync(0xffffffffu, lm == M ? (unsigned)(lane + 32 * li) : 0xffffffffu);
+            const unsigned M = ::qe::cuda_compat::warp_extreme<true>(lm);
+            const unsigned I = ::qe::cuda_compat::warp_extreme<false>(lm == M ? (unsigned)(lane + 32 * li) : 0xffffffffu);
             if (k == 0) top = kfloat(M);
             if (lane == k) { myv = kfloat(M); myi = (int)I; }
             if (lane == (int)(I & 31)) {

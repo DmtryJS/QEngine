@@ -1,4 +1,5 @@
 #pragma once
+#include "../../common/kernels/cuda_compat.cuh"
 #include "../../common/idle_probe.cuh"  // [q35-idle] QE_IDLE_PROBE_SITE (empty unless QE_IDLE_PROBE)
 // Flash-Next specific kernels (first version: correctness first, decode rows m <= MAXM processed together
 // where rows are independent and sequentially where they are not: conv / recurrent state / indexer tail).

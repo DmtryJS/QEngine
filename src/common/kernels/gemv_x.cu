@@ -14,6 +14,7 @@
 #include "gemv.cuh"
 #include "../idle_probe.cuh"  // [q35-idle] QE_IDLE_PROBE_SITE (empty unless QE_IDLE_PROBE)
 #include "gemv_h16.cuh"
+#include "cuda_compat.cuh"
 
 namespace {
 
@@ -25,11 +26,11 @@ __device__ __forceinline__ uint4 ldg_stream(const uint4* p) {
     return v;
 }
 __device__ __forceinline__ void cp_async16(unsigned smem, const void* gmem) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(smem), "l"(gmem));
+    ::qe::cuda_compat::copy_to_shared<16>(smem, gmem);
 }
-__device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;"); }
+__device__ __forceinline__ void cp_async_commit() { ::qe::cuda_compat::copy_commit(); }
 template <int N>
-__device__ __forceinline__ void cp_async_wait() { asm volatile("cp.async.wait_group %0;" ::"n"(N)); }
+__device__ __forceinline__ void cp_async_wait() { ::qe::cuda_compat::copy_wait<N>(); }
 __device__ __forceinline__ float silu_f(float x) { return x / (1.f + __expf(-x)); }
 
 constexpr int kRowB = 144;  // 128 bytes of a chunk row + 16 padding (conflict-free 32-byte lane reads)

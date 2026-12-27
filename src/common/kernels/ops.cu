@@ -13,6 +13,7 @@
 #include "ops.cuh"
 #include "watchdog.cuh"
 #include "gemv_h16.cuh"
+#include "cuda_compat.cuh"
 
 #include "ops_attn.cuh"
 #include "ops_dn.cuh"

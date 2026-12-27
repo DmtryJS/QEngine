@@ -131,13 +131,17 @@ endif()
 # steer.cu, skinny.cu and gemv_x.cu; the 27B-only TUs are leaves no other engine calls. A new .cu file must be added
 # to this list (no glob).
 set(KERNELS
-               src/common/kernels/attn_prefill.cu src/common/kernels/comm.cu src/models/q27/drafter_dflash.cu
-               src/models/q27/attention_dn_ab.cu src/common/kernels/dn_chunk.cu src/common/kernels/gemm.cu
-               src/models/q27/arch/gemm_d8.cu src/common/kernels/gemv.cu src/common/kernels/gemv_x.cu
-               src/common/kernels/head4r.cu src/models/q27/arch/bench_inventor.cu src/models/q27/attention_lsa.cu
-               src/common/kernels/ops.cu src/common/kernels/sample.cu src/common/kernels/skinny.cu
-               src/models/q27/drafter_spec.cu src/models/q27/arch/bench_spin.cu src/common/kernels/steer.cu
-               src/common/kernels/watchdog.cu)
+               src/common/kernels/attn_prefill.cu src/common/kernels/comm.cu
+               src/common/kernels/dn_chunk.cu src/common/kernels/gemm.cu
+               src/common/kernels/gemv.cu src/common/kernels/gemv_x.cu
+               src/common/kernels/head4r.cu src/common/kernels/ops.cu src/common/kernels/sample.cu
+               src/common/kernels/skinny.cu src/models/q27/drafter_spec.cu src/models/q27/arch/bench_spin.cu
+               src/common/kernels/steer.cu src/common/kernels/watchdog.cu)
+# [sm75] 27B-only device translation units (leaves no other engine calls): linked into qengine only, so the
+# Flash-Next / Qwen4 / GLM targets do not compile Ampere-only 27B kernels when building for sm_75.
+set(QE_Q27_KERNELS src/models/q27/drafter_dflash.cu src/models/q27/attention_dn_ab.cu
+                   src/models/q27/arch/gemm_d8.cu src/models/q27/arch/bench_inventor.cu
+                   src/models/q27/attention_lsa.cu)
 # [gemm-src-key] GEMM tuning table key: a hash of the GEMM sources (gemm.cu and its kernel headers), so builds with the
 # same GEMM code reuse one stored table (same tile choices, same greedy text across rebuilds). An edit of these files
 # re-runs configure (CMAKE_CONFIGURE_DEPENDS), which recomputes the hash.
@@ -185,7 +189,7 @@ set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/common/kernels/gemm.cu APPEN
 # Qwen3.8-27B engine (src/models/q27/, AGENTS.md there): the engine TUs + ${KERNELS}
 set(QE_Q27_SRC src/models/q27/capi.cpp src/models/q27/config.cpp src/models/q27/engine_worker.cpp src/models/q27/drafter.cpp
                src/models/q27/engine.cpp)
-add_library(qengine SHARED ${KERNELS} ${QE_Q27_SRC} src/common/load_safetensors.cpp src/common/build_id.cpp)
+add_library(qengine SHARED ${KERNELS} ${QE_Q27_KERNELS} ${QE_Q27_SRC} src/common/load_safetensors.cpp src/common/build_id.cpp)
 target_include_directories(qengine PUBLIC src)
 target_include_directories(qengine PRIVATE ${CMAKE_BINARY_DIR}/gen)
 target_link_libraries(qengine PUBLIC CUDA::cudart CUDA::cuda_driver)
@@ -276,6 +280,14 @@ foreach(t comm_rule_unit drv_gate_unit xchg_seq_unit sample_rng_unit archive_ord
     endif()
   endif()
 endforeach()
+# Turing (sm_75) compatibility layer: mma / cp.async / mbarrier / warp-reduce fallbacks checked on a real GPU
+# (exit 77 = skipped without a CUDA card); on sm_80+ the same test checks the native paths.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/cuda_compat_unit.cu)
+  add_executable(cuda_compat_unit tests/cuda_compat_unit.cu)
+  target_include_directories(cuda_compat_unit PRIVATE src)
+  add_test(NAME cuda_compat_unit COMMAND cuda_compat_unit)
+  set_tests_properties(cuda_compat_unit PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+endif()
 # the prompt products of Muse Glimmer, the kernel's own source as fibers on the CPU, with a race check (tests/cuda_host): g++ on x86-64 only
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/glimmer_chunk_host.cpp AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64" AND NOT WIN32)
   find_package(Threads REQUIRED)
