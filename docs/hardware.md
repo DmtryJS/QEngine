@@ -49,6 +49,7 @@ and a source build targets the GPUs it finds (`-DCMAKE_CUDA_ARCHITECTURES` sets 
 | RTX 3000 | sm_86 | 3090: all tuning (82 SMs, tile shapes, split counts, memory budgets) targets it, and everything published here was measured on it. Community: 4× modded 3080 20 GB ([#9](https://github.com/bpx03/QEngine/issues/9)) |
 | RTX 4000 | sm_89 | community: 2× 4090 with Qwen4-35B-A3B ([#103](https://github.com/bpx03/QEngine/discussions/103)) |
 | RTX 5000 | sm_120 | community: 2× 5090 ([club-3090 #1826](https://github.com/noonghunna/club-3090/issues/1826)), 4× 5080 16 GB ([#13](https://github.com/bpx03/QEngine/issues/13)) |
+| RTX 2000 / CMP 50 HX | sm_75 | community fork: 2× CMP 50 HX 20 GB, Qwen4-35B-A3B A-KF sm_75 build (TP2, host-staged exchange, no P2P); ~130–143 tok/s decode at 128K–254K, ~2.7–3.4K tok/s prefill, NIAH 15/15 ([model page](models/qwen4-35b-a3b.md#turing-sm75-2-cmp-50-hx-20-gb-fork)) |
 
 The 4000 and 5000 series use the settings tuned for the 3090, so they may have speed left unused. What limits a card
 is its memory; see below.
@@ -68,6 +69,7 @@ How many cards each model runs on:
 | Qwen4-35B-A3B | 2 | tensor parallel; P2P not needed |
 | Qwen4-35B-A3B | 3 | [mixed replicas](models/qwen4-35b-a3b.md#three-cards-mixed-replicas) (two cards + one card behind one port); `QE_REPLICAS=0`: tensor parallel over all three, for one user |
 | Qwen4-35B-A3B | one 8-16 GB card, or two cards whose smaller one has 8-12 GB | small-VRAM mode (slower) |
+| Qwen4-35B-A3B | 2 × 20 GB sm_75 (CMP 50 HX), fork-only [sm_75 build](models/qwen4-35b-a3b.md#turing-sm75-2-cmp-50-hx-20-gb-fork) | tensor parallel over 2 cards, A-KF all in VRAM, P2P not used (host-staged), KV1 attention layout (64 KB shared memory), D3 off (`FLASH_PP_CP=0`), KV pool 836,608 tokens with `FLASH_HEAD4R=0` |
 | DeepSeek-V4.1-Flash | 3 × 24 GB plus about 170 GB of host RAM; RTX 3000 / 4000 series only | tensor parallel |
 | GLM-5.3-Flash | 3 × 24 GB plus about 192 GB of host RAM | tensor parallel |
 | gpt-oss-120B | 3 × 24 GB; compute capability 8.6 (8.9 runs, untested) | all in VRAM |

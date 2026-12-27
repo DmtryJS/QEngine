@@ -44,6 +44,9 @@ A CMake build contains code for the GPUs of the machine it is configured on (the
 `nvidia-smi`; the cmake output names them), always plus RTX 3090 code (sm_86). To build for other cards, name
 them: `cmake -B build -G Ninja -DCMAKE_CUDA_ARCHITECTURES="86;120"` (or `"86;89;120"`, or just `120`). The scripts of Mistral 5 Nano
 and Muse Glimmer 1.5 follow the same rule; there the setting is `ARCHS="86;120" bash src/models/mistral5/build.sh`.
+For the Turing sm_75 fork build of Qwen4-35B-A3B (2× CMP 50 HX 20 GB, tested with CUDA 13.0 and g++-13) configure
+with `-DCMAKE_CUDA_ARCHITECTURES=75` and build `flash_run_q35 qflash_q35 cuda_compat_unit`; the compatibility layer is
+`src/common/kernels/cuda_compat.cuh` and `cuda_compat_unit` is its unit test.
 On Linux, nvcc runs through `cmake/nvcc_repro.sh` (no address randomization, fixed temp file names), so two builds
 of the same source in the same directory give the same GPU code for nearly every kernel; `-DQE_REPRO_CUDA=OFF`
 turns this off, and a compiler launcher you pass (e.g. `-DCMAKE_CUDA_COMPILER_LAUNCHER=ccache`) replaces it.

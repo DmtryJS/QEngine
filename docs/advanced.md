@@ -676,6 +676,15 @@ the block mode, which uses the same index map without the paper's training for b
 The Flash-Next engine compiled with Qwen4's dimensions, so the Flash-Next settings above apply too, except where a
 row below or the [model page](models/qwen4-35b-a3b.md) says otherwise.
 
+**Turing sm_75 fork defaults (`2× CMP 50 HX 20 GB`).** The [sm_75 build](models/qwen4-35b-a3b.md#turing-sm75-2-cmp-50-hx-20-gb-fork)
+runs 2×20 GB as plain TP2 (`FLASH_PAR=tp`, `FLASH_PP_CP=0`), with host-staged exchange (no P2P), the forced KV1
+attention layout (64 KB shared memory: `k_qsa_dec<false>` falls back), `dn_chunk` off → `k_dn_rec_d`, and its server
+profile sets `FLASH_HEAD4R=0` (INT8 head) plus calibrated `FLASH_DFLASH_COSTS` / `FLASH_DFLASH_MTPCOST`. `FLASH_HEAD4R=0`
+was checked against the default `16` on the same build and weights: first-token top-1 15/15, teacher-forced PPL
+3.3464 → 3.3292 (ΔNLL −0.00516 ± 0.00202), all long-context, multi-turn and vision outputs identical, decode +8.5–9 %
+at 128K–254K, KV pool 858,112 → 836,608 tokens. The upstream defaults above are unchanged; `FLASH_HEAD4R=16` restores
+the two-stage head.
+
 | setting | default | meaning |
 |---|---|---|
 | `FLASH_PAR` | `pp_prefill` on 2 cards | `tp` = plain TP2 for every prompt (no D3) |
