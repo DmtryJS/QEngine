@@ -45,11 +45,11 @@ __device__ __forceinline__ float bf16_dot_pair(float acc, uint32_t a, uint32_t b
     return fmaf(__uint_as_float(a & 0xffff0000u), __uint_as_float(b & 0xffff0000u), acc);
 }
 
-// m16n8k16 bf16: no bf16 tensor core on Turing, and the fragments may exceed the fp16 range (large scales),
-// so evaluate the same fragment with FP32 FMAs to keep the bf16 exponent range.
-__device__ __forceinline__ void mma_bf16(float& c0, float& c1, float& c2, float& c3,
-                                        uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
-                                        uint32_t b0, uint32_t b1) {
+// Wide-range bf16 fallback (FP32 FMA): used when a fragment exceeds the fp16 range (large scales,
+// Inf/NaN). Same fragment, same sequential order as before.
+__device__ __forceinline__ void mma_bf16_wide(float& c0, float& c1, float& c2, float& c3,
+                                             uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                             uint32_t b0, uint32_t b1) {
     unsigned lane;
     asm("mov.u32 %0, %%laneid;" : "=r"(lane));
     const int a_base = lane & ~3;
@@ -66,6 +66,38 @@ __device__ __forceinline__ void mma_bf16(float& c0, float& c1, float& c2, float&
         c2 = bf16_dot_pair(c2, a_bottom, b_left);
         c3 = bf16_dot_pair(c3, a_bottom, b_right);
     }
+}
+
+// bf16x2 -> fp16x2. A bf16 has 7 mantissa bits and fp16 has 10, so a bf16 value inside the fp16
+// exponent range converts exactly; smaller magnitudes become fp16 subnormals (absolute error <= 2^-25).
+// Keep the pair order: low 16 bits stay low.
+__device__ __forceinline__ uint32_t bf16x2_to_f16x2(uint32_t w) {
+    const __half2 h = __floats2half2_rn(__uint_as_float(w << 16), __uint_as_float(w & 0xffff0000u));
+    return *reinterpret_cast<const uint32_t*>(&h);
+}
+
+// Bit 15 of each half is set when the bf16 magnitude is >= 0x4780 (biased exponent >= 143: values above
+// the fp16 range, Inf or NaN). __vadd2 keeps the two halves independent; no carry out of either half.
+__device__ __forceinline__ uint32_t bf16x2_bad_mask(uint32_t w) {
+    return __vadd2(w & 0x7fff7fffu, 0x38803880u) & 0x80008000u;
+}
+
+// m16n8k16 bf16: no bf16 tensor core on Turing, but the fragment layout is the fp16 one and the
+// values are representable in fp16 unless they exceed its range, so use the fp16 tensor core
+// (2x m16n8k8). The range test is warp-uniform: if any lane's fragment is too large (or Inf/NaN),
+// the whole warp takes the wide FP32-FMA path (mma_bf16_wide) and keeps the full bf16 exponent range.
+__device__ __forceinline__ void mma_bf16(float& c0, float& c1, float& c2, float& c3,
+                                        uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+                                        uint32_t b0, uint32_t b1) {
+    const uint32_t bad = bf16x2_bad_mask(a0) | bf16x2_bad_mask(a1) | bf16x2_bad_mask(a2) |
+                         bf16x2_bad_mask(a3) | bf16x2_bad_mask(b0) | bf16x2_bad_mask(b1);
+    if (__all_sync(0xffffffffu, bad == 0u)) {
+        mma_fp16(c0, c1, c2, c3,
+                 bf16x2_to_f16x2(a0), bf16x2_to_f16x2(a1), bf16x2_to_f16x2(a2), bf16x2_to_f16x2(a3),
+                 bf16x2_to_f16x2(b0), bf16x2_to_f16x2(b1));
+        return;
+    }
+    mma_bf16_wide(c0, c1, c2, c3, a0, a1, a2, a3, b0, b1);
 }
 
 // m16n8k32 s8 x s8/u8: four m8n8k16 int8 tiles.
