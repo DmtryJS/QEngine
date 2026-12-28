@@ -16,7 +16,7 @@
 //   next instead of serialising on a per-tile accumulator (the old kernel's 57 % tensor pipe).
 // Warp tile: (TB / WT) tokens x 32 rows; block: 8 warps = (8 / WT) row groups x WT token groups.
 __device__ __forceinline__ void mma_s8u8(uint32_t c[4], const uint32_t a[4], uint32_t b0, uint32_t b1) {
-    ::qe::cuda_compat::mma_int8<true>(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+    ::qe::cuda_compat::mma_int8<false, true>(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 // first step of a sub-group: C = the record constants of tokens g (c0, c1) and g + 8 (c2, c3)
 __device__ __forceinline__ void mma_s8u8_init(uint32_t c[4], const uint32_t a[4], uint32_t b0,
@@ -421,7 +421,7 @@ template <uint32_t M, uint32_t X> __device__ __forceinline__ uint32_t andxor_v(u
 }
 __device__ __forceinline__ void mma_s8s8_initq(uint32_t c[4], const uint32_t a[4], uint32_t b0, uint32_t b1, const uint4 q) {
     c[0] = q.x; c[1] = q.y; c[2] = q.z; c[3] = q.w;
-    ::qe::cuda_compat::mma_int8<false>(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+    ::qe::cuda_compat::mma_int8<false, false>(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 // x tile rows of 144 B (128 B + 16 B pad): ldmatrix rows of a matrix land in 8 distinct 16-B bank
 // groups without an XOR swizzle, so every per-step offset is an immediate

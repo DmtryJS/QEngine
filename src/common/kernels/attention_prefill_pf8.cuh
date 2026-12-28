@@ -33,7 +33,7 @@ template <bool QK8, int BK> constexpr int p8_sk() { return p8_v8<QK8, BK>() + BK
 template <bool QK8, int BK> constexpr size_t p8_smem() { return (size_t)(p8_sk<QK8, BK>() + (QK8 ? BK / 2 : 0)) * 16; }
 constexpr int kP8K16 = 0;
 __device__ __forceinline__ void imma(uint32_t c[4], const uint32_t a[4], uint32_t b0, uint32_t b1) {
-    ::qe::cuda_compat::mma_int8<false>(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+    ::qe::cuda_compat::mma_int8<false, false>(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 // fp16 x -> int8 round(x * inv) in the low byte of each half (x * inv + 1536 rounds to an integer:
 // fp16's ulp in [1024, 2048) is 1, and |x * inv| <= 127)

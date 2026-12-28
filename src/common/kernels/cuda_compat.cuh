@@ -1,11 +1,14 @@
-// Turing (sm_75) fallbacks for the sm_80+ instructions used by the shared kernels and the Flash-Next/Qwen4 engine.
+// Turing (sm_75) fallbacks for the sm_80+ instructions used by the shared kernels, the Flash-Next/Qwen4 engine (src/models/qfn)
+// and the Mistral 5 engine (src/models/mistral5).
 // Adapted from the port in DmtryJS/QEngine sm75-mistral5 and rjohny55/QEngine release/neithos-v2.3.0 (MIT).
 // Every wrapper keeps the Ampere path verbatim behind `#if __CUDA_ARCH__ < 800`; on sm_80+ nothing changes.
 // Include this file at file scope (not inside a namespace): call sites use `qe::cuda_compat::...`.
+// (The Mistral 5 kernels sit inside `namespace m5` and reach this layer through `namespace sm75 = qe::cuda_compat;`.)
 #pragma once
 
 #include <cstdint>
 #include <cuda_fp16.h>
+#include <vector_types.h>
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
 #include <cuda/atomic>
 #endif
@@ -100,28 +103,80 @@ __device__ __forceinline__ void mma_bf16(float& c0, float& c1, float& c2, float&
     mma_bf16_wide(c0, c1, c2, c3, a0, a1, a2, a3, b0, b1);
 }
 
-// m16n8k32 s8 x s8/u8: four m8n8k16 int8 tiles.
-template <bool UnsignedB, typename Acc>
+// m16n8k32 int8: four m8n8k16 int8 tiles (Turing has m8n8k16 for every s8/u8 combination of the operands).
+// UnsignedA / UnsignedB name the PTX type of the A rows and the B columns.
+template <bool UnsignedA, bool UnsignedB, typename Acc>
 __device__ __forceinline__ void mma_int8_tile(Acc& c0, Acc& c1, uint32_t a, uint32_t b) {
-    if constexpr (UnsignedB) {
-        asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.u8.s32 "
+    if constexpr (UnsignedA && !UnsignedB) {
+        asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.u8.s8.s32 "
+                     "{%0,%1}, {%2}, {%3}, {%0,%1};"
+                     : "+r"(c0), "+r"(c1) : "r"(a), "r"(b));
+    } else if constexpr (!UnsignedA && !UnsignedB) {
+        asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 "
+                     "{%0,%1}, {%2}, {%3}, {%0,%1};"
+                     : "+r"(c0), "+r"(c1) : "r"(a), "r"(b));
+    } else if constexpr (UnsignedA && UnsignedB) {
+        asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.u8.u8.s32 "
                      "{%0,%1}, {%2}, {%3}, {%0,%1};"
                      : "+r"(c0), "+r"(c1) : "r"(a), "r"(b));
     } else {
-        asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32 "
+        asm volatile("mma.sync.aligned.m8n8k16.row.col.s32.s8.u8.s32 "
                      "{%0,%1}, {%2}, {%3}, {%0,%1};"
                      : "+r"(c0), "+r"(c1) : "r"(a), "r"(b));
     }
 }
 
-template <bool UnsignedB, typename Acc>
+template <bool UnsignedA, bool UnsignedB, typename Acc>
 __device__ __forceinline__ void mma_int8(Acc& c0, Acc& c1, Acc& c2, Acc& c3,
                                         uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
                                         uint32_t b0, uint32_t b1) {
-    mma_int8_tile<UnsignedB>(c0, c1, a0, b0);
-    mma_int8_tile<UnsignedB>(c2, c3, a1, b0);
-    mma_int8_tile<UnsignedB>(c0, c1, a2, b1);
-    mma_int8_tile<UnsignedB>(c2, c3, a3, b1);
+    mma_int8_tile<UnsignedA, UnsignedB>(c0, c1, a0, b0);
+    mma_int8_tile<UnsignedA, UnsignedB>(c2, c3, a1, b0);
+    mma_int8_tile<UnsignedA, UnsignedB>(c0, c1, a2, b1);
+    mma_int8_tile<UnsignedA, UnsignedB>(c2, c3, a3, b1);
+}
+
+// ---- the fragment-array call shape of the Mistral 5 kernels: float (&c)[4], const uint32_t (&a)[4], b0, b1 ----
+__device__ __forceinline__ void mma_fp16(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    mma_fp16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+}
+
+__device__ __forceinline__ void mma_bf16(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    mma_bf16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+}
+
+__device__ __forceinline__ void mma_bf16_wide(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    mma_bf16_wide(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+}
+
+// bf16 mma for fragments known to lie inside the fp16 range: the same conversion as mma_bf16 above without its
+// warp-uniform range test (the Mistral 5 form: its activations and weights stay far below 65504). Same bits as
+// mma_bf16 whenever that test would pass.
+__device__ __forceinline__ void mma_bf16_fast(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    const uint32_t f[4] = {bf16x2_to_f16x2(a[0]), bf16x2_to_f16x2(a[1]), bf16x2_to_f16x2(a[2]), bf16x2_to_f16x2(a[3])};
+    mma_fp16(c, f, bf16x2_to_f16x2(b0), bf16x2_to_f16x2(b1));
+}
+
+// B (activations) already in fp16 (converted once per chunk by the caller), A (weights) still bf16
+__device__ __forceinline__ void mma_bf16_f16b(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    const uint32_t f[4] = {bf16x2_to_f16x2(a[0]), bf16x2_to_f16x2(a[1]), bf16x2_to_f16x2(a[2]), bf16x2_to_f16x2(a[3])};
+    mma_fp16(c, f, b0, b1);
+}
+
+template <bool UnsignedA, bool UnsignedB>
+__device__ __forceinline__ void mma_int8(int (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    uint32_t c0 = uint32_t(c[0]), c1 = uint32_t(c[1]), c2 = uint32_t(c[2]), c3 = uint32_t(c[3]);
+    mma_int8<UnsignedA, UnsignedB>(c0, c1, c2, c3, a[0], a[1], a[2], a[3], b0, b1);
+    c[0] = int(c0), c[1] = int(c1), c[2] = int(c2), c[3] = int(c3);
+}
+
+// cp.async substitutes for the synchronous tail copies of the Mistral 5 kernels: one 8- or 16-byte shared store,
+// the bytes are in shared memory when the call returns (the commit/wait of the caller become memory barriers)
+__device__ __forceinline__ void cp8(unsigned dest, const void* g) {
+    *reinterpret_cast<uint2*>(__cvta_shared_to_generic((size_t)dest)) = *reinterpret_cast<const uint2*>(g);
+}
+__device__ __forceinline__ void cp16(unsigned dest, const void* g) {
+    *reinterpret_cast<uint4*>(__cvta_shared_to_generic((size_t)dest)) = *reinterpret_cast<const uint4*>(g);
 }
 
 // cp.async: synchronous shared store with the same zero-fill semantics; commit/wait become memory barriers.
@@ -218,11 +273,21 @@ __device__ __forceinline__ void mma_bf16(float& c0, float& c1, float& c2, float&
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
 
-template <bool UnsignedB, typename Acc>
+template <bool UnsignedA, bool UnsignedB, typename Acc>
 __device__ __forceinline__ void mma_int8(Acc& c0, Acc& c1, Acc& c2, Acc& c3,
                                         uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
                                         uint32_t b0, uint32_t b1) {
-    if constexpr (UnsignedB) {
+    if constexpr (UnsignedA && !UnsignedB) {
+        asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 "
+                     "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                     : "+r"(c0), "+r"(c1), "+r"(c2), "+r"(c3)
+                     : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+    } else if constexpr (UnsignedA && UnsignedB) {
+        asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.u8.s32 "
+                     "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                     : "+r"(c0), "+r"(c1), "+r"(c2), "+r"(c3)
+                     : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+    } else if constexpr (UnsignedB) {
         asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.u8.s32 "
                      "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
                      : "+r"(c0), "+r"(c1), "+r"(c2), "+r"(c3)

@@ -19,7 +19,7 @@ constexpr float kQMagic = 12582912.f;  // 1.5 * 2^23
 constexpr uint32_t kQMagicBits = 0x4B400000u;
 
 __device__ __forceinline__ void q_mma(uint32_t c[4], const uint32_t a[4], uint32_t b0, uint32_t b1) {
-    ::qe::cuda_compat::mma_int8<false>(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+    ::qe::cuda_compat::mma_int8<false, false>(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
 }
 __device__ __forceinline__ void q_mma_init(uint32_t c[4], const uint32_t a[4], uint32_t b0, uint32_t b1) {
     c[0] = c[1] = c[2] = c[3] = kQMagicBits;

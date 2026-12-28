@@ -19,10 +19,14 @@ namespace cc = qe::cuda_compat;
 __host__ __device__ int left(int row, int k) { return (row * 7 + k * 3 + k / 5) % 11 - 5; }
 __host__ __device__ int right(int k, int col) { return (k * 5 + col * 3 + k / 3) % 9 - 4; }
 
-enum class Format { FP16, FP16Packed, BF16, BF16Fast, INT8, MixedINT8 };
+enum class Format { FP16, FP16Packed, BF16, BF16Fast, INT8, MixedINT8, U8S8, U8U8 };
 
 template<Format F>
-constexpr bool is_int = F == Format::INT8 || F == Format::MixedINT8;
+constexpr bool is_int = F == Format::INT8 || F == Format::MixedINT8 || F == Format::U8S8 || F == Format::U8U8;
+template<Format F>
+constexpr bool unsigned_a = F == Format::U8S8 || F == Format::U8U8;        // the A rows are u8
+template<Format F>
+constexpr bool unsigned_b = F == Format::MixedINT8 || F == Format::U8U8;   // the B columns are u8
 
 template<Format F, bool A>
 __device__ uint32_t pack(int row, int col) {
@@ -32,7 +36,7 @@ __device__ uint32_t pack(int row, int col) {
         const int v = A ? left(row, col + i) : right(row + i, col);
         uint32_t bits;
         if constexpr (is_int<F>) {
-            bits = uint8_t(F == Format::MixedINT8 && !A ? v + 193 : v);
+            bits = uint8_t((A ? unsigned_a<F> : unsigned_b<F>) ? v + 193 : v);
         } else if constexpr (F == Format::BF16 || F == Format::BF16Fast) {
             const float x = v * (F == Format::BF16Fast ? 0x1p-4f : (A ? 0x1p24f : 0x1p-24f));
             bits = __bfloat16_as_ushort(__float2bfloat16_rn(x));
@@ -60,7 +64,7 @@ __global__ void matrix(float* out) {
     float c0 = 1, c1 = 2, c2 = 3, c3 = 4;
     if constexpr (is_int<F>) {
         int i0 = 1, i1 = 2, i2 = 3, i3 = 4;
-        cc::mma_int8<F == Format::MixedINT8>(i0, i1, i2, i3, a0, a1, a2, a3, b0, b1);
+        cc::mma_int8<unsigned_a<F>, unsigned_b<F>>(i0, i1, i2, i3, a0, a1, a2, a3, b0, b1);
         c0 = i0; c1 = i1; c2 = i2; c3 = i3;
     } else if constexpr (F == Format::BF16 || F == Format::BF16Fast) {
         cc::mma_bf16(c0, c1, c2, c3, a0, a1, a2, a3, b0, b1);
@@ -90,7 +94,9 @@ int check_matrix(float* out) {
             float expected = float(1 + col % 2 + (row >= 8 ? 2 : 0));
             float sum = 0.f;
             for (int k = 0; k < (is_int<F> ? 32 : 16); ++k) {
-                sum += float(left(row, k) * (right(k, col) + (F == Format::MixedINT8 ? 193 : 0)));
+                const int a_val = left(row, k) + (unsigned_a<F> ? 193 : 0);
+                const int b_val = right(k, col) + (unsigned_b<F> ? 193 : 0);
+                sum += float(a_val * b_val);
             }
             expected += F == Format::BF16Fast ? sum * 0x1p-8f : sum;
             if (values[row * 8 + col] != expected) {
@@ -194,6 +200,91 @@ __global__ void bf16_nonfinite(float* out) {
     for (int i = 0; i < 4; ++i) out[blockIdx.x * 128 + lane * 4 + i] = c[i];
 }
 
+// The fragment-array call shape of the Mistral 5 kernels (float (&c)[4], const uint32_t (&a)[4], b0, b1) and the
+// helpers that shape adds. Every array form must give the bits of the scalar form; mma_bf16_fast and mma_bf16_f16b are
+// compared with the FP32-FMA reference on random values in the model range (|x| about 2^-6 .. 2^5).
+template <bool UA, bool UB>
+__device__ __forceinline__ void int8_array_vs_scalar(const uint32_t (&a)[4], uint32_t b0, uint32_t b1, int& mismatches) {
+    int sc[4] = {1, 2, 3, 4}, ar[4] = {1, 2, 3, 4};
+    cc::mma_int8<UA, UB>(sc[0], sc[1], sc[2], sc[3], a[0], a[1], a[2], a[3], b0, b1);
+    cc::mma_int8<UA, UB>(ar, a, b0, b1);
+    for (int i = 0; i < 4; ++i) mismatches += sc[i] != ar[i];
+}
+
+__global__ void array_shape(float* out) {
+    const int lane = threadIdx.x;
+    float max_abs = 0.f, max_rel = 0.f;
+    int mismatches = 0;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    uint32_t s = 0x2468ace1u ^ (lane * 0x9e3779b9u);
+    for (int it = 0; it < 512; ++it) {
+        uint32_t a[4], b[2];
+        for (int i = 0; i < 4; ++i) a[i] = random_bf16x2(s, 121, 11);
+        for (int i = 0; i < 2; ++i) b[i] = random_bf16x2(s, 121, 11);
+        // guarded mma_bf16: the array form is the scalar form
+        float sc[4] = {0, 0, 0, 0}, ar[4] = {0, 0, 0, 0};
+        cc::mma_bf16(sc[0], sc[1], sc[2], sc[3], a[0], a[1], a[2], a[3], b[0], b[1]);
+        cc::mma_bf16(ar, a, b[0], b[1]);
+        for (int i = 0; i < 4; ++i) mismatches += sc[i] != ar[i];
+        // mma_bf16_fast: the same bits as the guarded form inside the fp16 range
+        float fa[4] = {0, 0, 0, 0}, wf[4] = {0, 0, 0, 0};
+        cc::mma_bf16_fast(fa, a, b[0], b[1]);
+        mma_bf16_wide_ref(wf[0], wf[1], wf[2], wf[3], a[0], a[1], a[2], a[3], b[0], b[1]);
+        for (int i = 0; i < 4; ++i) {
+            const float d = std::fabs(fa[i] - wf[i]);
+            max_abs = std::fmax(max_abs, d);
+            max_rel = std::fmax(max_rel, d / std::fmax(1.f, std::fabs(wf[i])));
+            mismatches += fa[i] != sc[i];
+        }
+        // mma_bf16_f16b: A bf16 widened, B already in fp16 (the converted bf16 pairs)
+        const uint32_t fb0 = cc::bf16x2_to_f16x2(b[0]), fb1 = cc::bf16x2_to_f16x2(b[1]);
+        float f16[4] = {0, 0, 0, 0}, w16[4] = {0, 0, 0, 0};
+        cc::mma_bf16_f16b(f16, a, fb0, fb1);
+        mma_bf16_wide_ref(w16[0], w16[1], w16[2], w16[3], a[0], a[1], a[2], a[3], b[0], b[1]);
+        for (int i = 0; i < 4; ++i) {
+            const float d = std::fabs(f16[i] - w16[i]);
+            max_abs = std::fmax(max_abs, d);
+            max_rel = std::fmax(max_rel, d / std::fmax(1.f, std::fabs(w16[i])));
+        }
+        // mma_fp16 and mma_bf16_wide: the array form is the scalar form
+        float pc[4] = {0.5f, -0.25f, 1.f, 2.f}, pa[4] = {0.5f, -0.25f, 1.f, 2.f};
+        cc::mma_fp16(pc[0], pc[1], pc[2], pc[3], a[0], a[1], a[2], a[3], b[0], b[1]);
+        cc::mma_fp16(pa, a, b[0], b[1]);
+        for (int i = 0; i < 4; ++i) mismatches += pc[i] != pa[i];
+        float wc[4] = {1.f, 2.f, 3.f, 4.f}, wa[4] = {1.f, 2.f, 3.f, 4.f};
+        cc::mma_bf16_wide(wc[0], wc[1], wc[2], wc[3], a[0], a[1], a[2], a[3], b[0], b[1]);
+        cc::mma_bf16_wide(wa, a, b[0], b[1]);
+        for (int i = 0; i < 4; ++i) mismatches += wc[i] != wa[i];
+        // int8: the array form against the scalar form for every s8/u8 pair of the operands
+        const uint32_t ia[4] = {0x01020304u * uint32_t(it + 1), 0x11223344u ^ uint32_t(it), 0x7f80ff01u + uint32_t(it),
+                                0x10203040u * uint32_t(it + 3)};
+        const uint32_t ib0 = 0x01010101u * uint32_t(it + 3), ib1 = 0xf0e0d0c0u + uint32_t(it);
+        int8_array_vs_scalar<false, false>(ia, ib0, ib1, mismatches);
+        int8_array_vs_scalar<false, true>(ia, ib0, ib1, mismatches);
+        int8_array_vs_scalar<true, false>(ia, ib0, ib1, mismatches);
+        int8_array_vs_scalar<true, true>(ia, ib0, ib1, mismatches);
+    }
+#endif
+    out[lane * 4] = max_abs;
+    out[lane * 4 + 1] = max_rel;
+    out[lane * 4 + 2] = float(mismatches);
+}
+
+// cp8 / cp16: the synchronous single-store substitutes of the Mistral 5 tail copies
+__global__ void cp8_cp16_copies(const unsigned* in, int* errors) {
+    __shared__ alignas(16) unsigned char sm[1024];
+    const int t = threadIdx.x;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    for (int i = t; i < 32; i += blockDim.x) cc::cp16((unsigned)__cvta_generic_to_shared(sm + i * 16), in + i * 4);
+    for (int i = t; i < 64; i += blockDim.x) cc::cp8((unsigned)__cvta_generic_to_shared(sm + 512 + i * 8), in + i * 2);
+#endif
+    __syncthreads();
+    for (int i = t; i < 128; i += blockDim.x) {
+        if (((const unsigned*)sm)[i] != in[i]) atomicAdd(errors, 1);
+        if (((const unsigned*)(sm + 512))[i] != in[i]) atomicAdd(errors, 1);
+    }
+}
+
 __global__ void copy_and_arrive(const uint4* input, int* errors) {
     __shared__ uint4 rows[64];
     __shared__ alignas(8) uint32_t state[2];
@@ -231,7 +322,8 @@ int main() {
     CHECK_CUDA(cudaMalloc(&out, 256 * sizeof(float)));
     const int failed = check_matrix<Format::FP16>(out) || check_matrix<Format::FP16Packed>(out) ||
                        check_matrix<Format::BF16>(out) || check_matrix<Format::BF16Fast>(out) ||
-                       check_matrix<Format::INT8>(out) || check_matrix<Format::MixedINT8>(out);
+                       check_matrix<Format::INT8>(out) || check_matrix<Format::MixedINT8>(out) ||
+                       check_matrix<Format::U8S8>(out) || check_matrix<Format::U8U8>(out);
     if (failed) { CHECK_CUDA(cudaFree(out)); return EXIT_FAILURE; }
 
     bf16_overflow_guard<<<1, 32>>>(out);
@@ -277,6 +369,23 @@ int main() {
             }
         }
     }
+    array_shape<<<1, 32>>>(out);
+    CHECK_CUDA(cudaMemcpy(edge, out, sizeof(edge), cudaMemcpyDeviceToHost));
+    float arr_abs = 0.f, arr_rel = 0.f;
+    int arr_mismatches = 0;
+    for (int lane = 0; lane < 32; ++lane) {
+        arr_abs = std::fmax(arr_abs, edge[lane * 4]);
+        arr_rel = std::fmax(arr_rel, edge[lane * 4 + 1]);
+        arr_mismatches += int(edge[lane * 4 + 2]);
+    }
+    std::printf("fragment-array forms: max_abs_diff %.3g, max_rel_diff %.3g, mismatches %d\n",
+                arr_abs, arr_rel, arr_mismatches);
+    if (arr_mismatches || !(arr_abs < 1e-2f && arr_rel < 1e-3f)) {
+        std::fprintf(stderr, "fragment-array forms differ: abs %g rel %g mismatches %d\n", arr_abs, arr_rel,
+                     arr_mismatches);
+        CHECK_CUDA(cudaFree(out));
+        return EXIT_FAILURE;
+    }
     CHECK_CUDA(cudaFree(out));
 
     uint4 input[64];
@@ -293,5 +402,20 @@ int main() {
     CHECK_CUDA(cudaFree(gpu_input));
     CHECK_CUDA(cudaFree(errors));
     if (mismatches) std::fprintf(stderr, "shared copy: %d mismatches\n", mismatches);
-    return mismatches ? EXIT_FAILURE : EXIT_SUCCESS;
+
+    unsigned words[128];
+    for (unsigned i = 0; i < 128; ++i) words[i] = i * 3 + 1;
+    unsigned* gpu_words;
+    CHECK_CUDA(cudaMalloc(&gpu_words, sizeof(words)));
+    CHECK_CUDA(cudaMalloc(&errors, sizeof(int)));
+    CHECK_CUDA(cudaMemcpy(gpu_words, words, sizeof(words), cudaMemcpyHostToDevice));
+    CHECK_CUDA(cudaMemset(errors, 0, sizeof(int)));
+    cp8_cp16_copies<<<1, 64>>>(gpu_words, errors);
+    int copy8_errors = 0;
+    CHECK_CUDA(cudaMemcpy(&copy8_errors, errors, sizeof(int), cudaMemcpyDeviceToHost));
+    CHECK_CUDA(cudaFree(gpu_words));
+    CHECK_CUDA(cudaFree(errors));
+    if (copy8_errors) std::fprintf(stderr, "cp8/cp16 copies: %d mismatches\n", copy8_errors);
+    else std::puts("cp8/cp16 copies: OK");
+    return mismatches || copy8_errors ? EXIT_FAILURE : EXIT_SUCCESS;
 }
