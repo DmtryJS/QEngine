@@ -15,7 +15,7 @@ HD constexpr int xperm(int c) { return (c & ~31) | (((c >> 1) & 3) << 3) | (((c 
 HD constexpr int xcol(int p) { return (p & ~31) | (((p >> 1) & 3) << 3) | (((p >> 3) & 3) << 1) | (p & 1); }
 DI void cp16(void* s, const void* g) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
-    *reinterpret_cast<uint4*>(s) = *reinterpret_cast<const uint4*>(g);   // sm75_compat.cuh: synchronous copy
+    *reinterpret_cast<uint4*>(s) = *reinterpret_cast<const uint4*>(g);   // cuda_compat.cuh cp16: synchronous copy
 #else
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"((unsigned)__cvta_generic_to_shared(s)), "l"(g) : "memory");
 #endif

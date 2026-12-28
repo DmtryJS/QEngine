@@ -1,19 +1,19 @@
 // Unit test of the Turing (sm_75) fallbacks of the Mistral 5 kernels: the m16n8k16 fp16 / bf16 and m16n8k32 int8 rules
 // against a reference matrix product, and the synchronous cp8/cp16 copies. Build:
 //   nvcc -O2 -std=c++20 -gencode arch=compute_75,code=[sm_75,compute_75] -I src/models/mistral5 tests/mistral5_sm75_compat_unit.cu -o /tmp/m5_sm75_compat_unit
-// (on sm_80+ the compat namespace is empty and the Ampere instructions are used instead: the test is a no-op there, run
-// it on the sm_75 card).
+// (on sm_80+ the fallbacks are compiled out and the Ampere instructions are used instead: the test is a no-op there, run
+// it on the sm_75 card). The layer is the shared one, src/common/kernels/cuda_compat.cuh.
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>
 
-#define DI __device__ __forceinline__
+#include "../src/common/kernels/cuda_compat.cuh"
 namespace m5 {
-#include "../src/models/mistral5/kernels/sm75_compat.cuh"
+namespace sm75 = qe::cuda_compat;
 }
-#undef DI
+#define DI __device__ __forceinline__
 
 #define CHECK_CUDA(call) do { \
     const cudaError_t error = (call); \

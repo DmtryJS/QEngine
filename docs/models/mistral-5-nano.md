@@ -82,7 +82,7 @@ It is a separate build of its own, not part of the upstream three-card tuning:
 ARCHS=75 NG=2 bash src/models/mistral5/build.sh   # -> build_mistral5_2/ (sets -DM5_SM75=1)
 ```
 
-The port supplies `src/models/mistral5/kernels/sm75_compat.cuh` and Turing limits: `m16n8k16` fp16 via 2× `m16n8k8`,
+The port supplies the shared `src/common/kernels/cuda_compat.cuh` (the Mistral 5 kernels reach it as `m5::sm75`) and Turing limits: `m16n8k16` fp16 via 2× `m16n8k8`,
 bf16 weights widen to fp16 tensor cores (`--gdp bf16`), INT8 via 4× `m8n8k16`, synchronous copies instead of `cp.async`,
 1024 threads and 64 KB shared memory per SM (shared-memory fallbacks for `k_pf_prep`, `k_pf_attn_h` and the catch-all GEMM shapes).
 The published checkpoint is read as is; `text_int8` and `text_bf16` match the reference 34/34 tokens.

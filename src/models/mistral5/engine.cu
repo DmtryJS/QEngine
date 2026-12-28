@@ -63,6 +63,10 @@
 #include <emmintrin.h>
 #endif
 
+// The Turing (sm_75) fallbacks of the sm_80+ instructions: the shared layer src/common/kernels/cuda_compat.cuh, which the
+// Mistral 5 kernels reach as m5::sm75 (see kernels.cuh). File scope, outside namespace m5.
+#include "../../common/kernels/cuda_compat.cuh"
+
 // The fatal paths of the common headers (memory_vmm.h, img_table.h: CUDA_CHECK, CHECK). This engine has no device watchdog (kernels/watchdog.cu):
 // they throw like MCHECK, and the server library treats it as a stopped card (capi_srv.h)
 [[noreturn]] void qe_fatal_cuda(int err, const char* file, int line) {

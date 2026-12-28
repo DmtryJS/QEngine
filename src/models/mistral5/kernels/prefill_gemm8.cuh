@@ -30,7 +30,7 @@ DI uint2 x8_pack(const uint4& v, float f) {              // bf16 values of a slo
 DI void x8_put(char* y, int s, const uint2& u) { unsigned* q = (unsigned*)(y + (s >> 2) * 32 + (s & 3) * 4); q[0] = u.x, q[4] = u.y; }   // u of slot s = 4 block + t into the row y
 DI void mma8(int (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
-    sm75::mma_int8<true, false>(c, a, b0, b1);   // sm75_compat.cuh: 4x m8n8k16, A u8, B s8
+    sm75::mma_int8<true, false>(c, a, b0, b1);   // cuda_compat.cuh: 4x m8n8k16, A u8, B s8
 #else
     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
                  : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
@@ -38,7 +38,7 @@ DI void mma8(int (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
 }
 DI void mma8s(int (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
-    sm75::mma_int8<false, false>(c, a, b0, b1);   // sm75_compat.cuh: 4x m8n8k16, A s8, B s8
+    sm75::mma_int8<false, false>(c, a, b0, b1);   // cuda_compat.cuh: 4x m8n8k16, A s8, B s8
 #else
     asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
                  : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
