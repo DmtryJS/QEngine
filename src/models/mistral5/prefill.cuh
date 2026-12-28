@@ -75,7 +75,19 @@ constexpr int EX8 = sp_up(ERM, 64);                                       // byt
 struct PfShape { int wb, n; float l, w; };
 // fitted to the choice, not to the time; PF_JOINW: shared w2 with latent up
 constexpr PfShape PF_FP8W[] = {{8, 12, 1.5f, 1.25f}, {8, 8, 1.15f, .95f}, {4, 8, .7f, .5f}, {4, 4, .3f, .3f}}, PF_JOINW[] = {{8, 16, 4.8f, .5f}, {8, 12, 5.3f, .35f}, {4, 8, .1f, .7f}, {4, 4, 1.f, .45f}},
-                  PF_BFW[] = {{8, 8, 1.4f, 1.f}, {4, 8, 1.f, .65f}, {4, 4, .8f, .6f}}, PF_I8W[] = {{16, 16, 3.6f, 3.8f}, {8, 8, 2.f, .74f}, {4, 8, 1.7f, .44f}, {4, 4, 1.6f, .27f}};   // PF_I8W: the owner's wo, from 1,408 and 201 tokens
+                  PF_BFW[] = {{8, 8, 1.4f, 1.f}, {4, 8, 1.f, .65f}, {4, 4, .8f, .6f}};
+#if defined(M5_SM75) && M5_SM75
+// Turing: 64 KB of shared memory an SM; the 16 warps x 16 tokens form asks 66 KB (INT8) and 99 KB (bf16) [m5-sm75]
+constexpr PfShape PF_I8W[] = {{8, 16, 3.6f, 3.8f}, {8, 8, 2.f, .74f}, {4, 8, 1.7f, .44f}, {4, 4, 1.6f, .27f}};
+// Turing: 64 KB of shared memory an SM. The catch-all shapes of Ampere (16 warps x 16 tokens) ask 99 KB (bf16) and 66 KB (INT8).
+// F4C's frag reads a whole 16-warp stage (8 KB), so the experts keep 16 warps (49 KB); bf16 (dense only) goes to 8 x 8 (49 KB)
+constexpr int cat_wb(int F) { return F == F4 || F == F4C ? 16 : 8; }
+constexpr int cat_n(int F) { return F == BF ? 8 : 16; }             // unit rows: PF_TOK / 8 for the experts (their plan counts whole units)
+#else
+constexpr PfShape PF_I8W[] = {{16, 16, 3.6f, 3.8f}, {8, 8, 2.f, .74f}, {4, 8, 1.7f, .44f}, {4, 4, 1.6f, .27f}};   // PF_I8W: the owner's wo, from 1,408 and 201 tokens
+constexpr int cat_wb(int) { return 16; }
+constexpr int cat_n(int) { return 16; }
+#endif
 constexpr int PF_FEW = 2560;                             // tokens below which the experts take units of 64 rows: three blocks per SM instead of two (600 tokens -21 %, 1,500 -8 %, 3,000 even, 4,096 +5 %)
 constexpr int PFX_ORDER = 4096, PFX_AHEAD = 8192;       // experts in host RAM (moe_cold.h): their units spread over the launch; the likeliest ones copied ahead
 constexpr int PFX_SMALL = 1 << 14;                       // short pieces (Prefill::small): pulls by a kernel; measured on three cards only
@@ -181,7 +193,7 @@ struct Engine::Impl::Prefill {
         const u64 find = std::max(std::min<u64>(N + 1023, SF_IW), (u64)SF_RUNMAX * 16) * 256 + mc * (SF_CAP * 8 + 4 * 6) + 64 + 16 * (N + 1023) * 4 + 2 * (N + 1023);   // select()
         const u64 mqa = T * 4 * (NHQ[0] * 256 + 512 + 512) + T * 2 * (XOS + H) + T * std::max(H * 2, NHA * 512) + T * std::max<u64>(SPK, M / 8) +
                         std::max({M * 256 + std::max(64 * M * 4, std::min(PF_SCORE_ROWS * M * 4, PF_SCORE_BYTES)), find, M * 1024 + gath});
-        asz = std::max({T * 4 * (YS + 4 * GHC + GOR) + (T + GC) / GC * GHC * PSW * 4 + T * XOS * 2,
+        asz = std::max({T * 4 * (YS + 4 * GHC + GOR) + (T + GC) / GC * GHC * PSW * 4 + T * XOS * 2 + (u64)e.c[0].sm * GU * 192 * 2,
                         mqa, T * (DFR * 2 + H * 4),      // the dense FFN with the sums of its first half
                         T * 2 * LAT + T * 4 + T * TOPK * (2 * ER[0] + 4 * LAT + 12 * 4) + 12 * (T * TOPK * 2 / PF_TOK + NEXP),
                         e.cfg.exp8 ? C * LAT + C * 4 + C * TOPK * (EX8 + EXH * (2 * LAT + 16) + 6 * 4) + 12 * (C * TOPK * 2 / PF_TOK + NEXP) + 12 * NEXP * PF_TOK + (u64)lane_rows((int)C, true) * EXH * 2 * LAT : 0}) + 16 * 256;   // INT8 experts: the whole chunk
@@ -449,7 +461,7 @@ struct Engine::Impl::Prefill {
         else if constexpr (F == F8) shaped_as<F, EP, JOIN, PF_FP8W>(k, p, st, std::make_index_sequence<std::size(PF_FP8W)>());
         else if constexpr (F == BR) shaped_as<F, EP, JOIN, PF_BFW>(k, p, st, std::make_index_sequence<std::size(PF_BFW)>());
         else if constexpr (F == I8S) shaped_as<F, EP, JOIN, PF_I8W>(k, p, st, std::make_index_sequence<std::size(PF_I8W)>());
-        else gemm_as<F, EP, JOIN, 16, 16>(k, p, st);
+        else gemm_as<F, EP, JOIN, cat_wb(F), cat_n(F)>(k, p, st);
     }
     // The owner's shared w2 + latent up for a lane's third of 1,281 to 1,408 tokens, i.e. in every full chunk: 11 equal units of 128 tokens are 264 blocks, 18 more than three an SM, and the launch
     // ends with the SMs that got four. Seven units of 128 and then units of 96, the large ones first: 8 % shorter in the engine, same bits; a fresh prompt of 8,014 tokens
@@ -497,7 +509,7 @@ struct Engine::Impl::Prefill {
         p.slabs = (int)grid(p.rows, WB * 16);
         if (!p.ul) p.units = (int)grid(p.T, N * 8), p.utok = N * 8;
         constexpr int sm = pf_smem(F, WB, N * 8);
-        static_assert(sm <= 102400 && (!JOIN || F == F8));
+        static_assert(sm <= SM_SHARED && (!JOIN || F == F8));
         MCHECK(F != F8 || p.nb % 4 != 1, "a matrix of %d blocks of columns: the last turn of pf_weave_f8 takes two blocks and more", p.nb);
         smem(k.r, (const void*)k_pf_gemm<F, WB, EP, JOIN, N>, sm);
         k_pf_gemm<F, WB, EP, JOIN, N><<<p.units * p.slabs, WB * 32, sm, st ? st : k.s>>>(p);
@@ -508,8 +520,11 @@ struct Engine::Impl::Prefill {
         p.slabs = (int)grid(p.rows, 128);
         MCHECK(p.rows <= (EP == P_EXP ? EXR : LAT) && (EP == P_EXP || p.nb <= EXPC), "the experts of a prompt: %d rows, %d blocks of columns in one launch; the kernels hold for %d rows of an expert (one card runs them in pieces of that size)", p.rows, p.nb, EXR);
         const auto go = [&](auto kern, int sm) { smem(k.r, (const void*)kern, sm); kern<<<p.units * p.slabs, 256, sm, k.s>>>(p); ok(); };
-        if constexpr (EP == P_EXP) go(k_pf_exp1<N, LAT / 32, EX8, N == PF_N ? 2 : 3>, Exp1S<N, LAT / 32>::END);
-        else go(k_pf_exp2<N, EXPC, EX8, N == PF_N ? 2 : 3>, Exp2S<N, EXPC>::END);
+        // blocks of an SM a shape holds: the launch_bounds PER of the kernel and the same arithmetic the planner uses (SmLimits)
+        constexpr int per1 = SM_SHARED / Exp1S<N, LAT / 32>::END > 0 ? SM_SHARED / Exp1S<N, LAT / 32>::END : 1;
+        constexpr int per2 = SM_SHARED / Exp2S<N, EXPC>::END > 0 ? SM_SHARED / Exp2S<N, EXPC>::END : 1;
+        if constexpr (EP == P_EXP) go(k_pf_exp1<N, LAT / 32, EX8, per1>, Exp1S<N, LAT / 32>::END);
+        else go(k_pf_exp2<N, EXPC, EX8, per2>, Exp2S<N, EXPC>::END);
     }
     // ny: rows from a piece of w2's output to the next (0: N; the processor lane's rows lie behind the card's N, prefill_lane.cuh)
     void experts8(int r, Card& k, PfG g1, PfG g2, const Layer& L, int N, const char* x8, char* y8, unsigned char* ye, bool w1 = true, int ldx = LAT, int ny = 0) {   // w1 = false: w2 alone (bench)
@@ -834,6 +849,9 @@ struct Engine::Impl::Prefill {
         float *Y = a.get<float>((u64)T * YS), *o = a.get<float>((u64)T * GOR);
         bf16* xo = own_wo(b) ? (bf16*)(p.pk + (u64)n.t0 * LK16) : a.get<bf16>((u64)T * GOR);   // where partials travel from
         unsigned* z = a.get<unsigned>((u64)most * GHC * PSW);
+#if defined(M5_SM75) && M5_SM75
+        __half* xg = a.get<__half>((u64)sms(r) * GU * 192);   // [m5-sm75] X of k_pf_prep, one buffer per block (64 KB of shared memory an SM)
+#endif
         const char* x8 = xm8(p, n, 0);
         const PfG g = mk(L.gdp, x, H, T, Y, YS);
         if (mix8(b)) dense8(k, g, x8); else if (e.cfg.gdp8) gemm<I8, P_RAW>(k, g); else gemm<BF, P_RAW>(k, g);
@@ -846,6 +864,9 @@ struct Engine::Impl::Prefill {
             PfGdpP q{};
             q.y = Y + (u64)o0 * YS, q.db = p.db + (u64)n.t0 * DBR + (u64)o0 * L.db.rows, q.cw = L.cw, q.hist = e.ring(k, L, s.row), q.ea = L.ea, q.dt = L.dt, q.S = e.gdp_state(k, L, s.row), q.o = o + (u64)o0 * GOR, q.T = s.T, q.pos = s.pos;
             q.z = z;
+#if defined(M5_SM75) && M5_SM75
+            q.xg = xg;
+#endif
             static std::atomic<u64> prep_tag{0};         // number of the launch, for the kernel's ticket counter
             k_pf_prep<<<std::min(sms(r), GHC * nc), PREP_T, PF_PREP_SMEM, k.s>>>(q, ++prep_tag);
             ok();
@@ -1473,8 +1494,9 @@ struct Engine::Impl::Prefill {
         Card& k = e.c[r];
         const Layer& L = layer0(r);
         const u64 ch = e.xr[r][0].chunk, A = (asz + 4095) & ~4095ull, P = (xmode & PFX_AHEAD ? ahead_most(NEXP - e.cold0[r], ahead_want(), e.link.p2p) : 0) * (L.ew1.bytes() + L.ew2.bytes());
+        const u64 keep_bytes = (u64)nmoe() * L.ew1.bytes() * KEEPS;   // room for every keep place of a layer
         if (L.ew1.bytes() * NEXP % ch) return false;     // the places start with a chunk
-        if (!sc[r].reserve(dev_of(r), A + P, ch, "mistral5 prompt scratch") || sc[r].chunk != ch || !sc[r].map_chunks(0, sc[r].ch.size(), k.s, nullptr, e.link.p2p)) { sc[r].free_all(); return false; }
+        if (!sc[r].reserve(dev_of(r), std::max(A + P, keep_bytes), ch, "mistral5 prompt scratch") || sc[r].chunk != ch || !sc[r].map_chunks(0, sc[r].ch.size(), k.s, nullptr, e.link.p2p)) { sc[r].free_all(); return false; }
         c[r].arena = sc[r].base, c[r].am.at = P ? sc[r].base + A : nullptr, k.used += sc[r].total;
         return true;
     }

@@ -52,12 +52,28 @@ DI unsigned enc8(float t) {   // |t| <= 448, already divided by the scale -> E4M
 // costs 1-4 integer ops; the loader's permutation is lossless and the bytes are the same.
 // fp16 pair values: E4M3 = value * 2^-8, E2M1 = value * 2^-14 (subnormals exact), INT8 = 1.5 + b / 256.
 DI void mma(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    sm75::mma_fp16(c, a, b0, b1);   // cuda_compat.cuh: 2x m16n8k8, the same fragment layout
+#else
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#endif
 }
 DI void mma_bf(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    sm75::mma_bf16_fast(c, a, b0, b1);   // cuda_compat.cuh: bf16 widened to fp16 and the fp16 tensor core (no range test: these fragments stay far below 65504)
+#else
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
                  : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#endif
+}
+// bf16 operands outside the fp16 range (scaled F4 prefill fragments): fp32 FMA on sm_75, the hardware bf16 mma elsewhere
+DI void mma_bf_wide(float (&c)[4], const unsigned (&a)[4], unsigned b0, unsigned b1) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    sm75::mma_bf16_wide(c, a, b0, b1);
+#else
+    mma_bf(c, a, b0, b1);
+#endif
 }
 DI void pair8(unsigned w, unsigned& a, unsigned& b) {   // half: v0 at bits 15, 13..7; v1 at 14, 6..0
     a = w & 0xBF80BF80u;

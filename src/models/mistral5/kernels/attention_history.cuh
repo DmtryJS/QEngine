@@ -153,9 +153,20 @@ struct PfAttnH {
     const unsigned* ad; const unsigned char* tm; const int2* nt; PfHistRows rows;
 };
 template <bool RAW> struct HSm {                         // shared memory of a warp: three pieces (K or V of 16 rows), the scales of two tiles
-    static constexpr int VB = RAW ? 512 : 256, PC = 16 * VB, SC = 3 * PC, WB = SC + 256, W = RAW ? 4 : 8;   // bytes of a row of a piece, of a piece, of a warp; warps of a block
+    static constexpr int VB = RAW ? 512 : 256, PC = 16 * VB, SC = 3 * PC, WB = SC + 256;   // bytes of a row of a piece, of a piece, of a warp
+#if defined(M5_SM75) && M5_SM75
+    static constexpr int W = RAW ? 2 : 4;                // warps of a block: 2 x 24832 and 4 x 12544 bytes fit the 64 KB of a Turing SM
+#else
+    static constexpr int W = RAW ? 4 : 8;
+#endif
 };
-DI void cp8(void* s, const void* g) { asm volatile("cp.async.ca.shared.global [%0], [%1], 8;" ::"r"((unsigned)__cvta_generic_to_shared(s)), "l"(g) : "memory"); }
+DI void cp8(void* s, const void* g) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    sm75::cp8((unsigned)__cvta_generic_to_shared(s), g);
+#else
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 8;" ::"r"((unsigned)__cvta_generic_to_shared(s)), "l"(g) : "memory");
+#endif
+}
 // two E4M3 codes (sign, 7 bits), one in the low byte of each half, as fp16 values * 2^-8. (code + its sign bit) * 128: the carry moves the sign one place further up than the rest. Multiplications,
 // as they leave the integer units free
 DI unsigned h_two(unsigned p) { return (p & 0x00800080u) * 128u + p * 128u; }

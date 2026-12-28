@@ -129,7 +129,12 @@ template <int FMT, int CH, int NW, int EPI, int IN = IN_RAW, bool LATE = false> 
             }
             if (FMT == BF) {
 #pragma unroll
-                for (int k = 0; k < 4; k++) xh[k] = cur.xr[k];
+                for (int k = 0; k < 4; k++)
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+                    xh[k] = sm75::bf16x2_to_f16x2(cur.xr[k]);   // fp16 once per chunk: the 8 blocks below reuse it
+#else
+                    xh[k] = cur.xr[k];
+#endif
             } else {
                 float v[8];
 #pragma unroll
@@ -172,8 +177,13 @@ template <int FMT, int CH, int NW, int EPI, int IN = IN_RAW, bool LATE = false> 
                 if (FMT == BF) {
                     const uint4 z = cur.v[b][WV - 1];
                     a[0] = w.x, a[1] = w.y, a[2] = w.z, a[3] = w.w, d[0] = z.x, d[1] = z.y, d[2] = z.z, d[3] = z.w;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+                    sm75::mma_bf16_f16b(acc, a, x0, x1);
+                    sm75::mma_bf16_f16b(ac2, d, x2, x3);
+#else
                     mma_bf(acc, a, x0, x1);
                     mma_bf(ac2, d, x2, x3);
+#endif
                     continue;
                 }
                 if (FMT == F4) tile4(w.x, w.y, a, d);

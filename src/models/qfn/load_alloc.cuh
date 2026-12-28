@@ -647,7 +647,8 @@ void Worker::alloc_state() {
         agq_r8_ = (int8_t*)dalloc((size_t)AC * H);
         agq_r8s_ = (float2*)dalloc((size_t)AC * (H / 128) * 8);
         agq_rlog_ = (float*)dalloc((size_t)AC * RROWS * 4);
-        CUDA_CHECK(cudaFuncSetAttribute(k_rows_q, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)RQ_SMEM));
+        if (RQ_SMEM <= (size_t)qe_shared_memory_limit())
+            CUDA_CHECK(cudaFuncSetAttribute(k_rows_q, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)RQ_SMEM));
     }
     // decode rows alias the prefill buffers (never live at the same time; every forward starts from the embedding),
     // except the decode-only ping-pong residuals
@@ -797,16 +798,23 @@ void Worker::alloc_state() {
                         "splits live in the default decode kernel)\n");
     dec_split_ = env_set("FLASH_ATTN_DSPLIT") ? std::max(1, std::min(8, env_int("FLASH_ATTN_DSPLIT", 8))) : 8;
     if (dec_k_) attn_split_ = std::max(attn_split_, dec_split_);
-    CUDA_CHECK(cudaFuncSetAttribute(k_qsa_dec<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)QD_SMEM));
+    const int smlim_ = qe_shared_memory_limit();
+    if (QD_SMEM <= (size_t)smlim_) {
+        CUDA_CHECK(cudaFuncSetAttribute(k_qsa_dec<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)QD_SMEM));
+        CUDA_CHECK(cudaFuncSetAttribute(k_qsa_dec<false, 0, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)QD_SMEM));
+    } else if (p_.rank == 0) {
+        fprintf(stderr, "[flash] k_qsa_dec<false> needs %zu B shared memory (opt-in %d): KV1 attention layout everywhere\n", QD_SMEM, smlim_);
+    }
     CUDA_CHECK(cudaFuncSetAttribute(k_qsa_dec<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)QD_SMEM1));
     // 2 KV1 blocks per SM need the 100 KB carveout (1 block fits the 64 KB one): ask for it (review L1)
     CUDA_CHECK(cudaFuncSetAttribute(k_qsa_dec<true>, cudaFuncAttributePreferredSharedMemoryCarveout, (int)cudaSharedmemCarveoutMaxShared));
-    CUDA_CHECK(cudaFuncSetAttribute(k_qsa_dec<false, 0, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)QD_SMEM));
     CUDA_CHECK(cudaFuncSetAttribute(k_qsa_dec<true, 0, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)QD_SMEM1));
     CUDA_CHECK(cudaFuncSetAttribute(k_qsa_dec<true, 0, true>, cudaFuncAttributePreferredSharedMemoryCarveout, (int)cudaSharedmemCarveoutMaxShared));
-    CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)IS_SMEM));
-    CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)IS_SMEM));  // [e-idxtile]
-    CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)IS_SMEM));
+    if (IS_SMEM <= (size_t)smlim_) {
+        CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)IS_SMEM));
+        CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)IS_SMEM));  // [e-idxtile]
+        CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)IS_SMEM));
+    }
     CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_mma, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)IT_SMEM));
     if (env_int("FLASH_IDX_TC_DEC", 0) != 0) {  // [q4-idx-tc-dec] (as step_layer.cuh idx_tc_dec) decode tensor-core
         // scores: the fixed grid = the resident blocks of this card (the live keys are split over it on the device, so

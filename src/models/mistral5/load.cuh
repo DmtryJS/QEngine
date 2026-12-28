@@ -50,7 +50,7 @@ struct Stager {   // one per card: two staging buffers used in turn
     }
 };
 
-constexpr u64 KEEP_VA = 16ull << 20;                     // addresses behind the 512 experts of a layer's w1, for the places of moe_keep.cuh; Prefill::keep_init puts memory there
+constexpr u64 KEEP_VA = 96ull << 20;                     // addresses behind the 512 experts of a layer's w1, for the places of moe_keep.cuh; Prefill::keep_init puts memory there
 static int ahead_want() { return env_int("M5_COLD_AHEAD", -1); }   // prompts with experts in host RAM: how many of a layer are copied into VRAM ahead of it at most (80, two cards only); 0: none, and the kernels read them last
 struct Ckpt {
     const SafeTensors& st;

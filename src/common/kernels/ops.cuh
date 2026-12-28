@@ -343,6 +343,7 @@ void dn_core_seq(const float* conv_out, int ch, const DeltaShape& s, const float
                  const float* dt_bias, float* S, size_t slot_floats, const int* cur, int m,
                  float* qk, float* gb, float* o, cudaStream_t st);
 void dn_chunk_init();
+bool dn_chunk_supported();  // the chunked GDN kernels fit this device's shared memory (sm_75: no)
 // load time: the chunk scratch for nv value heads and chunks of up to m_max rows, reserved per device (see qe_ws_alloc)
 void dn_chunk_reserve(int nv, int m_max);
 void dn_core_chunked(const float* conv_out, int ch, const DeltaShape& s, const float* qk,

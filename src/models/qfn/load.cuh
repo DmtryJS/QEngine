@@ -448,10 +448,13 @@ void Worker::rows8(const W8& w, const bf16* x, int ldx, float* y, int ldy, int m
         gemv_w8_rows(w, x, ldx, y, ldy, m, st);
         return;
     }
+    const size_t rq_lim = (size_t)qe_shared_memory_limit();
     if (!rq_attr_) {
-        CUDA_CHECK(cudaFuncSetAttribute(k_rows_qt<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)rq_smem<4>()));
-        CUDA_CHECK(cudaFuncSetAttribute(k_rows_qt<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)rq_smem<3>()));
-        CUDA_CHECK(cudaFuncSetAttribute(k_rows_qt<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)rq_smem<2>()));
+        // opt-in shared memory up to what the device allows (sm_75: 64 KB -> only TA 1 fits: 63 KB)
+        if (rq_smem<4>() <= rq_lim) CUDA_CHECK(cudaFuncSetAttribute(k_rows_qt<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)rq_smem<4>()));
+        if (rq_smem<3>() <= rq_lim) CUDA_CHECK(cudaFuncSetAttribute(k_rows_qt<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)rq_smem<3>()));
+        if (rq_smem<2>() <= rq_lim) CUDA_CHECK(cudaFuncSetAttribute(k_rows_qt<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)rq_smem<2>()));
+        if (rq_smem<1>() <= rq_lim) CUDA_CHECK(cudaFuncSetAttribute(k_rows_qt<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)rq_smem<1>()));
         CUDA_CHECK(cudaDeviceGetAttribute(&rq_sms_, cudaDevAttrMultiProcessorCount, dev_));
     }
     rq_attr_ = true;
@@ -470,15 +473,20 @@ void Worker::rows8(const W8& w, const bf16* x, int ldx, float* y, int ldy, int m
     // are bit-identical for every TA. FLASH_RQ_TA = 2 / 3 / 4 forces one (0: pick)
     static const int ta_env = env_int("FLASH_RQ_TA", 0);
     const int tb = (m + RQ_TB - 1) / RQ_TB;
+    const int ta_max = rq_smem<4>() <= rq_lim ? 4 : rq_smem<3>() <= rq_lim ? 3 : rq_smem<2>() <= rq_lim ? 2 : 1;
     int ta = ta_env;
-    if (ta < 2 || ta > 4) {
-        auto cost = [&](int t) { const long blocks = (long)tb * ((w.n + 32 * t - 1) / (32 * t)); return (blocks + rq_sms_ - 1) / rq_sms_ * (4 * t + 3); };
-        ta = 4;
-        const long c4 = cost(4);
-        long best = c4;
-        if (m >= 128)
-            for (int t = 3; t >= 2; t--)
-                if (cost(t) * 100 <= c4 * 95 && cost(t) < best) { best = cost(t); ta = t; }
+    if (ta < 2 || ta > ta_max) {
+        if (ta_max < 2) {
+            ta = 1;  // sm_75: only the 63 KB stage ring fits
+        } else {
+            auto cost = [&](int t) { const long blocks = (long)tb * ((w.n + 32 * t - 1) / (32 * t)); return (blocks + rq_sms_ - 1) / rq_sms_ * (4 * t + 3); };
+            ta = ta_max;
+            const long c4 = cost(ta_max);
+            long best = c4;
+            if (m >= 128)
+                for (int t = ta_max - 1; t >= 2; t--)
+                    if (cost(t) * 100 <= c4 * 95 && cost(t) < best) { best = cost(t); ta = t; }
+        }
     }
     const dim3 grid(tb, (w.n + 32 * ta - 1) / (32 * ta));
     // [q4g-rqmb] the 128 x 128 block on the mbarrier ring (bit-identical to k_rows_qt<4>); FLASH_RQ_MB=0 off. Default
@@ -505,7 +513,8 @@ void Worker::rows8(const W8& w, const bf16* x, int ldx, float* y, int ldy, int m
         k_rows_qm<0, 2><<<grid, 256, RM_SMEM, st>>>(w.q, w.s, w.k, w.n, xq, xs, y, ldy, m);
     } else if (ta == 4) k_rows_qt<4><<<grid, 256, rq_smem<4>(), st>>>(w.q, w.s, w.k, w.n, xq, xs, y, ldy, m);
     else if (ta == 3) k_rows_qt<3><<<grid, 256, rq_smem<3>(), st>>>(w.q, w.s, w.k, w.n, xq, xs, y, ldy, m);
-    else k_rows_qt<2><<<grid, 256, rq_smem<2>(), st>>>(w.q, w.s, w.k, w.n, xq, xs, y, ldy, m);
+    else if (ta == 2) k_rows_qt<2><<<grid, 256, rq_smem<2>(), st>>>(w.q, w.s, w.k, w.n, xq, xs, y, ldy, m);
+    else k_rows_qt<1><<<grid, 256, rq_smem<1>(), st>>>(w.q, w.s, w.k, w.n, xq, xs, y, ldy, m);
 }
 static const bool g_kchk = env_int("FLASH_KCHK", 0);
 #define KCHK(name) do { if (g_kchk) { cudaError_t e_ = cudaDeviceSynchronize(); if (e_ != cudaSuccess) { fprintf(stderr, "kernel %s: %s\n", name, cudaGetErrorString(e_)); exit(1); } } } while (0)
@@ -1262,7 +1271,7 @@ Worker::Worker(const Plan& p, int device, const Comm& comm, int max_ctx) : p_(p)
         qx_on_ = e && p_.ngpu > 1 && !qsa_a_ && NQ % p_.ngpu == 0;  // ([q35-tp3] uneven q split: the exchange)
     }
     // MoE input quantized + routed on the owner (see k_agq_pack); off with the debug paths that read the MoE input rows
-    agq_on_ = p_.ngpu > 1 && env_int("FLASH_ROUTER8", 1) &&
+    agq_on_ = p_.ngpu > 1 && env_int("FLASH_ROUTER8", 1) && rq_smem<4>() <= (size_t)qe_shared_memory_limit() &&
               !env_str("FLASH_STATS") && !(env_int("FLASH_PFX", 0) & 2) && !env_int("FLASH_DBGHASH", 0) &&
               !env_int("FLASH_DBG_XQCHK", 0) && !env_int("FLASH_DBG_GU2X", 0);
     {  // per-card registrations (collective watchdog identity, the GEMM out-of-memory hook in load_deferred_groups) belong
@@ -1291,11 +1300,15 @@ Worker::Worker(const Plan& p, int device, const Comm& comm, int max_ctx) : p_(p)
     // tiles) measured slower that way and keep gemv_w8_kernel. FLASH_W8V=0: off
     if (env_int("FLASH_W8V", 0)) gemv_w8v_set(1, 1, 256, 512);  // engine 5.21 -> 5.24 ms: default off
 #endif
-    CUDA_CHECK(cudaFuncSetAttribute(k_qsa_attn_tc, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)TA_SMEM));
-    CUDA_CHECK(cudaFuncSetAttribute(k_qsa_attn_tc2<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)TB_SMEM));
-    CUDA_CHECK(cudaFuncSetAttribute(k_qsa_attn_tc2<2, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)TB_SMEM));
-    CUDA_CHECK(cudaFuncSetAttribute(k_qsa_attn_tc2<2, false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)TB_SMEM));
-    CUDA_CHECK(cudaFuncSetAttribute(k_qsa_attn_tc2<2, true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)TB_SMEM));
+    const int smem_lim = qe_shared_memory_limit();
+    if (TA_SMEM <= (size_t)smem_lim)
+        CUDA_CHECK(cudaFuncSetAttribute(k_qsa_attn_tc, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)TA_SMEM));
+    if (TB_SMEM <= (size_t)smem_lim) {
+        CUDA_CHECK(cudaFuncSetAttribute(k_qsa_attn_tc2<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)TB_SMEM));
+        CUDA_CHECK(cudaFuncSetAttribute(k_qsa_attn_tc2<2, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)TB_SMEM));
+        CUDA_CHECK(cudaFuncSetAttribute(k_qsa_attn_tc2<2, false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)TB_SMEM));
+        CUDA_CHECK(cudaFuncSetAttribute(k_qsa_attn_tc2<2, true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)TB_SMEM));
+    }
     ::dn_chunk_init();
     ctr_.seq = (unsigned*)dalloc(4);
     ctr_.done = (unsigned*)dalloc(8);
@@ -1305,7 +1318,8 @@ Worker::Worker(const Plan& p, int device, const Comm& comm, int max_ctx) : p_(p)
     ctr_.epoch = (unsigned*)dalloc(4);
     comm_bind_ll_scrub(ctr_, comm_, p_.rank);
     ctr_.ready = (unsigned*)dalloc(4096 * 4);
-    CUDA_CHECK(cudaFuncSetAttribute(k_dn_rec, cudaFuncAttributeMaxDynamicSharedMemorySize, (128 * 128 + 256) * 4));
+    if ((size_t)(128 * 128 + 256) * 4 <= (size_t)smem_lim)
+        CUDA_CHECK(cudaFuncSetAttribute(k_dn_rec, cudaFuncAttributeMaxDynamicSharedMemorySize, (128 * 128 + 256) * 4));
 }
 
 // test hook FLASH_TEST_VRAM_HOG_MB=n: after load every card allocates all its free memory but n MB and keeps it (a

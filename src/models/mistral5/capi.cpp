@@ -81,7 +81,9 @@ API void* qe_create(const char* model_dir, const char* devices, int max_t, const
         const char* n = getenv("M5_SLOTS");                // conversations that can run at once, 1..32; the others wait
         const char* pages = getenv("M5_TEST_POOL");        // test only: pages of the pool instead of what is left of every card
         c.pool = pages && *pages ? atoi(pages) : -1;
-        c.mtp = 5, c.seqs = n && *n ? std::min(std::max(atoi(n), 1), MAXR) : MAXR, c.rows = c.seqs > 1 ? MAXR : 8;
+        c.mtp = 5;
+        if (const char* t = getenv("M5_MTP"); t && *t) c.mtp = std::max(0, std::min(atoi(t), 5));   // M5_MTP=0: the MTP layer is not loaded (its experts take ~0.85 GiB a card that the routed experts could use); [m5-sm75]
+        c.seqs = n && *n ? std::min(std::max(atoi(n), 1), MAXR) : MAXR, c.rows = c.seqs > 1 ? MAXR : 8;
         const char* rw = getenv("M5_ROWS");                // rows that a decode step can have, 8, 16 or 32 (32): fewer need less VRAM, and no more conversations than that run at once
         if (rw && *rw) {
             const int x = atoi(rw);
