@@ -95,6 +95,8 @@ compact prefill shapes and a smaller vision ring. `k_chunk` is disabled (its sma
 barriers are shared-memory barriers with warp-aggregated arrivals (`__syncwarp()` + lane 0). Raw P2P on these cards is unusable
 (0.34 GB/s and a failed data check), so set `QE_P2P=0` (host-staged exchange through pinned RAM). Two cards keep a full copy of
 the weights for prompt-range prefill and split the decode rows; the DFlash-2 assistant works and is recommended.
+The two-card step price table in `drafter_tree.h` is measured on these cards (verify 1→17.4 ms … 64→91.7 ms; drafting 3.64 ms),
+so the planner drafts about 9 rows a step instead of 21.
 
 ```bash
 ARCHS=75 bash src/models/glimmer/build.sh
@@ -110,7 +112,9 @@ Measured on 2× CMP 50 HX 20 GB with `glimmer_run` (CUDA 13.0):
 |---|---:|
 | prefill: 1,024 fresh / 2,048 behind 23K / 2,048 behind 72K | ~2,520 / ~2,230 / ~1,920 tok/s |
 | decode: 4 prompts × 250 tokens (greedy and temp 1.0, seed 1234), drafter off | ~58.6 tok/s |
-| decode: the same, DFlash-2 drafter on | ~119.8 tok/s |
+| decode: the same, DFlash-2 drafter on | ~156 tok/s |
+| prefill, 251-token chunk behind 127K / 193K / 242K / 254K | ~1,310 / ~1,150 / ~1,040 / ~1,020 tok/s |
+| decode behind 127K / 193K / 242K / 254K, drafter on | ~87 / ~72 / ~69 / ~66 tok/s |
 | `glimmer_run --bits` (763 tokens) | 33 of 33 OK, 0 logits differ |
 | `glimmer_run --nll` (256 tokens) | NLL 1.5994, logits hash `30f5eea5b777fb0e` |
 
