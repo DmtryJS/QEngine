@@ -34,6 +34,57 @@ The `qengine-assets/` folder (0.7 GB) is only for [converting your own model](..
 - **Max context:** 262,144 tokens by default; up to 1M with `--max-ctx 1M` (see below).
 - **One small card (8, 12 or 16 GB): small-VRAM mode**, picked automatically (below).
 
+## Turing (sm_75): 2× CMP 50 HX 20 GB (fork)
+
+This fork adds a Turing **sm_75** build of Qwen4-35B-A3B (A-KF) for 2× CMP 50 HX 20 GB cards (tested with CUDA 13.0 and
+g++-13). It is a separate sm_75-only build, not part of the upstream sm_86 tuning:
+
+```bash
+cmake -S . -B build_qwen4_sm75 -G Ninja \
+  -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc \
+  -DCMAKE_CXX_COMPILER=/usr/bin/g++-13 \
+  -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13 \
+  -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_BUILD_TYPE=Release
+cmake --build build_qwen4_sm75 --target flash_run_q35 qflash_q35 cuda_compat_unit
+```
+
+The port supplies `src/common/kernels/cuda_compat.cuh` (sm_75 fallbacks: fp16 `m16n8k16` via 2× `m16n8k8`, bf16 MMA
+through fp16 tensor cores with an FP32-FMA fallback guard, INT8 via 4× `m8n8k16`, synchronous copies in place of
+`cp.async`, `mbarrier` and warp-reduce fallbacks; sm_80+ code is unchanged; checked by `cuda_compat_unit`) and the
+64 KB shared-memory limits of Turing: `qe_shared_memory_limit()` selects the shared-memory fallbacks (the TA path drops
+to the smaller `tc2` form, AGQ and `k_qsa_pfsel` are left out, `dn_chunk` falls back to `k_dn_rec_d`, big kernels drop
+to smaller shared-memory forms). `k_qsa_dec<false>` (68 KB) cannot fit 64 KB on sm_75, so the KV1 attention layout is
+used everywhere.
+
+Server profile used on 2× CMP 50 HX (20 GiB each, PCIe Gen2 x16, no working P2P — decode collectives and attention
+exchanges go through pinned host memory, ~6.2 GB/s; plain TP2, D3 off):
+
+```bash
+QE_DEVICES=0,1 \
+FLASH_DFLASH=1 FLASH_PP_CP=0 FLASH_HEAD4R=0 QE_FETCH_ASSETS=0 \
+FLASH_DFLASH_COSTS=11.98,12.94,13.66,14.44,15.12,15.75,16.41,16.84 \
+FLASH_DFLASH_MTPCOST=11.46 \
+QE_LIB=build_qwen4_sm75/libqflash_q35.so \
+server/run.sh 8081 --model models/Qwen4-35B-A3B-KF4-DenseINT8-QEngine \
+  --vision 1 --vision-device cuda:1
+```
+
+`FLASH_DFLASH_COSTS` / `FLASH_DFLASH_MTPCOST` are calibrated on this machine (fixed-k 0..7 GPU step times and MTP k=2).
+`FLASH_HEAD4R=0` (INT8 output head) was measured against the default two-stage head (`16`) and is enabled in this
+profile: first-token top-1 agreed on 15/15 prompts, teacher-forced NLL/PPL was slightly better (PPL 3.3464 → 3.3292,
+ΔNLL −0.00516 ± 0.00202, top-1 99.17 % on 2,040 positions), long-context / multi-turn / vision outputs were identical
+to the default, decode was +8.5–9 % at 128K–254K context, at the cost of KV pool 858,112 → 836,608 tokens (−2.5 %);
+4×220K prompts still complete. `FLASH_HEAD4R=16` restores the two-stage head.
+
+Measured on that machine (2×20 GB, A-KF, greedy, thinking off): **prefill ~3.4K tok/s at 32K, ~3.1K at 128K, ~2.7K
+tok/s at 254K** (time to first token ~9.5 s / 42 s / 93 s); **decode ~140 tok/s at 128K–254K** (131 tok/s with
+`FLASH_HEAD4R=16`, 143 tok/s with `0`); short code with DFlash2 ~320 tok/s; 4×16K parallel requests and 8×4K requests
+complete; vision works (`--vision-device cuda:1`, encoder on demand). Validated: NIAH 15/15 across 32K–254K × depths
+0.15/0.5/0.85, multi-turn 8/8, vision 2/2, long decode without repetition, KV-pool overflow 4×220K 4/4. Turing limits:
+56 SMs, 1024 threads and 64 KB shared memory per SM; KV1 attention layout costs occupancy (1 block/SM). The fp16
+tensor-core path is slightly sensitive on MoE near-ties (the same weights can branch to a different coherent reply on
+some prompts; first-token top-1 agrees on typical prompts).
+
 ## Checkpoints
 
 Four checkpoints, same engine. They differ in how the routed experts are stored; pick by cards and by what matters more,

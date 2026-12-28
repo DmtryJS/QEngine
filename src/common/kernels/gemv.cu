@@ -9,6 +9,7 @@
 #include "gemv.cuh"
 #include "fzar.cuh"
 #include "gemv_h16.cuh"
+#include "cuda_compat.cuh"
 #include "q8_layout.h"
 #include "ar_fused.cuh"
 

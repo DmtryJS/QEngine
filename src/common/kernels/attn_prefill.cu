@@ -23,6 +23,7 @@
 
 #include "ops.cuh"
 #include "watchdog.cuh"
+#include "cuda_compat.cuh"
 
 #include "attention_prefill_tc.cuh"
 #include "attention_prefill_pf8.cuh"
