@@ -108,7 +108,11 @@ inline bool deep_prices = [] { const char* e = getenv("GLIMMER_DEPTH_PRICE"); re
 constexpr StepPrice STEP_OLD = {{18.1, 18.25, 18.45, 18.9, 19.1, 20.65, 20.9, 21.6, 21.6, 23.05, 23.2, 23.9, 24.3, 26.2, 26.35, 26.4, 26.6}, {0., 3.2, 3.65, 4.05, 4.5, 4.5, 4.3, 4.5, 4.7}, 0.0018, 0.0020, 6};
 constexpr StepPrice STEP_PRICE[] = {
     {{18.1, 18.25, 18.45, 18.9, 19.1, 20.0, 20.3, 21.4, 21.4, 23.05, 23.2, 23.9, 24.3, 26.2, 26.35, 26.4, 26.6}, {0., 2.5, 2.9, 3.35, 3.8, 3.8, 3.7, 3.85, 4.0}, 0.0018, 0.0017, 5},
-    {{11.0, 11.3, 11.55, 11.95, 12.25, 12.75, 13.0, 13.95, 14.3, 15.5, 15.8, 16.4, 16.55, 17.6, 17.85, 18.15, 18.45}, {0., 2.15, 2.45, 2.9, 3.25, 3.25, 3.15, 3.25, 3.4}, 0.0011},
+    // two cards, measured on sm_75 (2x Tesla CMP 50 HX, QE_P2P=0, host exchange, glimmer_run --speed 28.12.2026: 1, 4, 8, 12,
+    // 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64 rows 17.4 ... 91.7 ms; drafting 1..8 conversations 3.64 ... 11.31 ms).
+    // The table of before (11.0 ... 18.45, 2.15 ... 3.4) was for faster cards: it made the planner draft too many rows
+    // (21.4 rows a step, decode 119.8 -> 155.6 tok/s with these numbers, texts bit for bit the same)
+    {{17.4, 18.4, 21.0, 25.0, 28.7, 36.2, 39.1, 51.9, 54.4, 64.0, 67.2, 71.2, 75.6, 80.6, 85.9, 89.4, 91.7}, {0., 3.64, 6.34, 8.74, 10.98, 10.84, 9.16, 10.60, 11.31}, 0.0011},
     // three cards, 12-23 (p3): the drafter's pass for 1, 2, 4, 6 conversations 1.49 / 1.84 / 2.69 / 2.38 ms (the others between them); the history 0.84 ms per row and
     // million tokens for each conversation's max(rows, 6).
     // The launches of the fifth common build are faster (9 to 12 / 13 to 16 / 17 to 20 / 21 to 24 / 25 to 28 / 29 to 32 rows 8.5 / 8.9 / 9.9 / 10.4 / 11.05 / 11.6 ms), but with
