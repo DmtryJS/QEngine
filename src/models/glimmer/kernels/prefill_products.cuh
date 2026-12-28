@@ -33,7 +33,7 @@ __global__ void __launch_bounds__(RW * TW * 32, 1) k_prefill(const __grid_consta
     if (tid == 0) {
         *reinterpret_cast<uint4*>(sm + S * P::ST + 4 * P::RB) = make_uint4(MAGIC_BITS, MAGIC_BITS, MAGIC_BITS, MAGIC_BITS);
         for (int i = 0; i < S; i++) {
-            gl_bar_init(b0 + i * 8, TH);
+            gl_bar_init(b0 + i * 8, P::W);
             gl_bar_init(b0 + (S + i) * 8, P::W);
         }
     }
@@ -76,7 +76,7 @@ __global__ void __launch_bounds__(RW * TW * 32, 1) k_prefill(const __grid_consta
             for (int i = 0; i < NX; i++) { if (NX * TH == P::TOK * 4 || tid + i * TH < P::TOK * 4) cp16(d + P::WB + (tid + i * TH) * 16, xg[i], xok[i]); xg[i] += 64; }
             if (k == 0) records(gb);
             if ((k & 3) == 3 && k + 1 < NK) records(gb + (k >> 2) + 1);
-            gl_bar_copies(b0 + ii * 8);
+            gl_bar_arrive_warp(b0 + ii * 8);
             if (++ii == S) ii = 0, is++;
         };
 #pragma unroll 1
@@ -109,7 +109,7 @@ __global__ void __launch_bounds__(RW * TW * 32, 1) k_prefill(const __grid_consta
                         mma(c[r][n], a[r][1], v.z, v.w);
                     }
                 }
-                if (lane == 0) gl_bar_arrive(b0 + (S + ci) * 8);
+                gl_bar_arrive_warp(b0 + (S + ci) * 8);
                 if (++ci == S) ci = 0, cs++;
                 if (k + S - 1 < NK) issue(k + S - 1);
             }

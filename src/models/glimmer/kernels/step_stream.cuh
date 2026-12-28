@@ -498,7 +498,7 @@ template <int NT, bool STEER, int KIND> DI void layer_job(const Stream& p, const
                         o[0] += term(c[a][0], v0, a0), o[1] += term(c[a][1], v1, a0), o[2] += term(c[a][2], v0, a1), o[3] += term(c[a][3], v1, a1);
                     }
                     {
-                        if (lane == 0) gl_bar_arrive(bar + slot * 16 + 8);
+                        gl_bar_arrive_warp(bar + slot * 16 + 8);
                         __syncwarp();
                         slot += O.c, xa += O.c * O.act, terms++;
                         if (slot >= O.A) slot -= O.A, round++, xa -= O.A * O.act;

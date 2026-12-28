@@ -48,7 +48,10 @@ For the Turing sm_75 port of Mistral 5 Nano (2× CMP 50 HX 20 GB) build with `AR
 into `build_mistral5_2/`; `ARCHS=75` sets `-DM5_SM75=1` (1024 threads / 64 KB shared limits and compatibility kernels).
 For the Turing sm_75 fork build of Qwen4-35B-A3B (2× CMP 50 HX 20 GB, tested with CUDA 13.0 and g++-13) configure
 with `-DCMAKE_CUDA_ARCHITECTURES=75` and build `flash_run_q35 qflash_q35 cuda_compat_unit`; the compatibility layer is
-`src/common/kernels/cuda_compat.cuh` and `cuda_compat_unit` is its unit test.
+`src/common/kernels/cuda_compat.cuh` and `cuda_compat_unit` is its unit test. For the Turing sm_75 fork build of Muse
+Glimmer 1.5 (2× CMP 50 HX 20 GB) run `ARCHS=75 bash src/models/glimmer/build.sh` into `build_glimmer/`; when `ARCHS` names an
+architecture below 80, `build.sh` adds `-DGL_SMEM_LIMIT=65536` for the 64 KB shared-memory layouts and compiles the sm_75
+compatibility kernels.
 On Linux, nvcc runs through `cmake/nvcc_repro.sh` (no address randomization, fixed temp file names), so two builds
 of the same source in the same directory give the same GPU code for nearly every kernel; `-DQE_REPRO_CUDA=OFF`
 turns this off, and a compiler launcher you pass (e.g. `-DCMAKE_CUDA_COMPILER_LAUNCHER=ccache`) replaces it.

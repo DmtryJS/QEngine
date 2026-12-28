@@ -86,7 +86,7 @@ DI void cp_commit() { sm75::copy_commit(); }
 template <int N> DI void cp_wait() { sm75::copy_wait<N>(); }
 // the barriers of shared memory (mbarrier on sm_80+, shared atomics on sm_75): cuda_compat.cuh
 DI void gl_bar_init(unsigned at, int count) { sm75::barrier_init(at, (unsigned)count); }
-DI void gl_bar_arrive(unsigned at) { sm75::barrier_arrive(at); }
+DI void gl_bar_arrive_warp(unsigned at) { sm75::barrier_arrive_warp(at); }   // all 32 lanes of a warp call it; one arrival per warp
 DI void gl_bar_copies(unsigned at) { sm75::barrier_arrive_after_copy(at); }
 DI void gl_bar_wait(unsigned at, unsigned parity) { while (!sm75::barrier_ready(at, parity)) ; }
 DI uint4 lds4(unsigned s) { uint4 v; asm volatile("ld.shared.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "r"(s) : "memory"); return v; }

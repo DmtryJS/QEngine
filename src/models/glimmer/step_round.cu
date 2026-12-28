@@ -18,14 +18,19 @@ int round_bits() {
     return v;
 }
 void ck(cudaError_t e) { if (e != cudaSuccess) throw std::runtime_error(std::string("round product: ") + cudaGetErrorString(e)); }
-template <int NT, int W, int TW, bool HW = false> void go(cudaStream_t s, int dev, int sms, const Mat& m, const Act& x, void* y, int ldy, float* amax) {
+template <int NT, int W, int TW, bool HW = false> bool go(cudaStream_t s, int dev, int sms, const Mat& m, const Act& x, void* y, int ldy, float* amax) {
     using P = RdShape<1, NT, W, 4, W * TW>;
-    auto* k = k_round<1, NT, W, 4, E_BF, 0, false, TW, true, HW>;
-    static bool set[16] = {};
-    if (!set[dev & 15]) { ck(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, P::SMEM)); set[dev & 15] = true; }
-    RoundP p;
-    p.depth = 2;
-    k<<<sms, P::TH, P::SMEM, s>>>(m, x, y, ldy, amax, p);
+    if constexpr (P::SMEM > GL_SMEM) {
+        return false;                                        // this form's layout does not fit the card's shared memory (sm_75: 64 KiB)
+    } else {
+        auto* k = k_round<1, NT, W, 4, E_BF, 0, false, TW, true, HW>;
+        static bool set[16] = {};
+        if (!set[dev & 15]) { ck(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, P::SMEM)); set[dev & 15] = true; }
+        RoundP p;
+        p.depth = 2;
+        k<<<sms, P::TH, P::SMEM, s>>>(m, x, y, ldy, amax, p);
+        return true;
+    }
 }
 }  // namespace
 
@@ -35,9 +40,8 @@ bool round_product(cudaStream_t s, int dev, int sms, const Mat& m, const Act& x,
     const bool first = m.K == HID && m.N == RAW, o = m.K == 4096 && m.N == HID, down = m.K == FFN && m.N == HID;
     if (!((first && (on & 1)) || (o && (on & 2)) || (down && (on & 4)))) return false;
     if (m.N / 16 > 8 * sms) return false;                    // one round of 8 tiles an SM
-    if (first) { if (T <= 24) go<3, 8, 1>(s, dev, sms, m, x, y, ldy, amax); else go<4, 8, 1>(s, dev, sms, m, x, y, ldy, amax); }
-    else if (T <= 24) go<3, 8, 2>(s, dev, sms, m, x, y, ldy, amax);
-    else go<4, 8, 2, true>(s, dev, sms, m, x, y, ldy, amax);   // four row tiles: the warps without a tile copy the rows' bytes (at the engine's clock the form without them loses)
-    return true;
+    if (first) return T <= 24 ? go<3, 8, 1>(s, dev, sms, m, x, y, ldy, amax) : go<4, 8, 1>(s, dev, sms, m, x, y, ldy, amax);
+    if (T <= 24) return go<3, 8, 2>(s, dev, sms, m, x, y, ldy, amax);
+    return go<4, 8, 2, true>(s, dev, sms, m, x, y, ldy, amax);   // four row tiles: the warps without a tile copy the rows' bytes (at the engine's clock the form without them loses)
 }
 }  // namespace gl

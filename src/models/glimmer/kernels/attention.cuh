@@ -80,12 +80,8 @@ DI void bar_wait(unsigned at, unsigned parity) { while (!sm75::barrier_ready(at,
 DI void bar_wait_asleep(unsigned at, unsigned parity) {      // with naps between the questions, for a warp that is ahead: a question is five instructions of a scheduler that others need
     while (!sm75::barrier_ready(at, parity)) asm volatile("nanosleep.u32 %0;" ::"r"(A_NAP));
 }
-DI void bar_arrive_flat(unsigned at) {                        // bar_arrive without a branch, for the middle of a loop
-    if ((threadIdx.x & 31) == 0) sm75::barrier_arrive(at);
-}
-DI void bar_arrive(unsigned at) {                             // of a warp, behind all its loads and stores
-    if ((threadIdx.x & 31) == 0) sm75::barrier_arrive(at);
-}
+DI void bar_arrive(unsigned at) { sm75::barrier_arrive_warp(at); }   // of a warp, behind all its loads and stores; all 32 lanes call it
+DI void bar_arrive_flat(unsigned at) { sm75::barrier_arrive_warp(at); }   // the call shape of the middle of a loop
 DI void bar_arrive_copies(unsigned at) { sm75::barrier_arrive_after_copy(at); }   // of a thread, once its copies are there
 DI void grid_barrier(unsigned* s, int grid) {                // counts arrivals; a round = grid of them
     __threadfence();
@@ -310,7 +306,7 @@ template <bool GLOB, bool DEC, int GIN = 0, int KEYS = KEYS_ALL> __global__ void
     if (tid == 0) *reinterpret_cast<uint4*>(sm + A_MQ) = make_uint4(MAGIC_BITS, MAGIC_BITS, MAGIC_BITS, MAGIC_BITS);   // start of the integer sums
     if (tid == 0)
         for (int i = 0; i < A_S; i++) {
-            bar_init(bar + i * 8, GLOB ? A_LD : A_TH<false>);
+            bar_init(bar + i * 8, GLOB ? A_LD : A_W);
             bar_init(bar + (A_S + i) * 8, A_W);
         }
     // the first entries of the work lists into L1 while the other blocks finish: behind the barrier every round trip counts
@@ -353,7 +349,7 @@ template <bool GLOB, bool DEC, int GIN = 0, int KEYS = KEYS_ALL> __global__ void
 #pragma unroll
         for (int i = 0; i < 3; i++)
             if (tid + i * A_TH<false> < T8_B / 16) cp16(d + i * A_TH<false> * 16, src + (tid + i * A_TH<false>) * 16);
-        bar_arrive_copies(bar + sl * 8);
+        bar_arrive(bar + sl * 8);
         if (++ft == s->b) { fs++; if (fs < s1) ft = a.seg[fs].a; }
     };
 #pragma unroll 1

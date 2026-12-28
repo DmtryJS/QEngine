@@ -330,7 +330,7 @@ __global__ void __launch_bounds__((PRO ? 16 : W * TW + XW) * 32, 1) k_round(cons
                         }
                     }
                 }
-                if (lane == 0) gl_bar_arrive(b0 + (S + ci) * 8);
+                gl_bar_arrive_warp(b0 + (S + ci) * 8);
                 if (++ci == S) ci = 0, cs++;
                 const long long cc = ck ? clock64() : 0;
                 if (k + D < NK) issue(k + D);

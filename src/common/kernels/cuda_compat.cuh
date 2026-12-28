@@ -198,14 +198,23 @@ __device__ __forceinline__ void cp16(unsigned dest, const void* g) {
 }
 
 // cp.async: synchronous shared store with the same zero-fill semantics; commit/wait become memory barriers.
+// Whole 16- and 8-byte copies use one wide load/store (the cp.async sizes); partial copies keep the scalar tail.
 template <int Bytes, typename Address>
 __device__ __forceinline__ void copy_to_shared(unsigned dest, Address source, unsigned valid = Bytes) {
-    auto* dst = reinterpret_cast<uint32_t*>(__cvta_shared_to_generic(dest));
-    const auto* src = reinterpret_cast<const uint32_t*>(source);
+    char* const dst = reinterpret_cast<char*>(__cvta_shared_to_generic(dest));
+    if constexpr (Bytes == 16) {
+        if (valid == 16u) { *reinterpret_cast<uint4*>(dst) = *reinterpret_cast<const uint4*>(source); return; }
+        if (valid == 0u) { *reinterpret_cast<uint4*>(dst) = make_uint4(0u, 0u, 0u, 0u); return; }
+    } else if constexpr (Bytes == 8) {
+        if (valid == 8u) { *reinterpret_cast<uint2*>(dst) = *reinterpret_cast<const uint2*>(source); return; }
+        if (valid == 0u) { *reinterpret_cast<uint2*>(dst) = make_uint2(0u, 0u); return; }
+    }
+    auto* const d = reinterpret_cast<uint32_t*>(dst);
+    const auto* const s = reinterpret_cast<const uint32_t*>(source);
     #pragma unroll
     for (int offset = 0; offset < Bytes; offset += sizeof(uint32_t)) {
-        dst[offset / sizeof(uint32_t)] =
-            valid > unsigned(offset) ? src[offset / sizeof(uint32_t)] : 0;
+        d[offset / sizeof(uint32_t)] =
+            valid > unsigned(offset) ? s[offset / sizeof(uint32_t)] : 0;
     }
 }
 
@@ -423,5 +432,17 @@ __device__ __forceinline__ bool barrier_ready(unsigned addr, unsigned parity) {
 }
 
 #endif
+
+// Arrival of one warp at a barrier: ALL 32 lanes call it, the barrier counts one arrival for the warp.
+// Not per-thread: per-thread callers (asynchronous copies, `written`) keep barrier_arrive /
+// barrier_arrive_after_copy (one arrival per call). On sm_75 only lane 0 does the arrival, so __syncwarp()
+// orders the other lanes' memory accesses before lane 0's compare-exchange. On sm_80+ the native lane 0
+// path is kept as is (no guarantee that mbarrier arrival is warp-uniform).
+__device__ __forceinline__ void barrier_arrive_warp(unsigned addr) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    __syncwarp();
+#endif
+    if ((threadIdx.x & 31) == 0) barrier_arrive(addr);
+}
 
 }  // namespace qe::cuda_compat

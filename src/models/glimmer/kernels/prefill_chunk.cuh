@@ -37,8 +37,8 @@ template <int MR, int NT, int RW, int TW> ChunkPlan chunk_plan(int N, int K, int
 DI uint4 ldg4(const char* p) { uint4 r; asm("ld.global.nc.v4.b32 {%0, %1, %2, %3}, [%4];" : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w) : "l"(p)); return r; }
 DI uint2 ldg2(const char* p) { uint2 r; asm("ld.global.nc.v2.b32 {%0, %1}, [%2];" : "=r"(r.x), "=r"(r.y) : "l"(p)); return r; }
 // The ring's barriers and flags. ld.volatile: ptxas takes a plain load out of a waiting loop
-DI void ring_init(unsigned bar) { gl_bar_init(bar, 256); }
-DI void ring_sent(unsigned bar) { gl_bar_copies(bar); }
+DI void ring_init(unsigned bar) { gl_bar_init(bar, 8); }   // 256 threads, one arrival per warp
+DI void ring_sent(unsigned bar) { gl_bar_arrive_warp(bar); }
 DI uint32_t ring_come(unsigned bar, unsigned parity) {      // one look: a place's copies are there
     return sm75::barrier_ready(bar, parity) ? 1u : 0u;
 }

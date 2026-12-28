@@ -82,7 +82,7 @@ struct Ring {
     DI void wait_full(int i, int round) const { wait(b0 + i * 8, round & 1); }
     DI void copied(int i) const { sm75::barrier_arrive_after_copy(b0 + i * 8); }
     DI void written(int i) const { sm75::barrier_arrive(b0 + i * 8); }   // plain stores before it
-    DI void read(int i) const { sm75::barrier_arrive(b0 + (S + i) * 8); }
+    DI void read(int i) const { sm75::barrier_arrive_warp(b0 + (S + i) * 8); }   // all 32 lanes of the reading warp
 };
 
 // ---- products. A block = RW x TW computing warps, each MR tiles of 16 rows x NT groups of 8 patches, and one warp that loads; PER blocks
@@ -219,7 +219,7 @@ __global__ void __launch_bounds__(P::TH, P::PER) k_mul(const __grid_constant__ M
                     for (int r = 0; r < MR; r++) mma(c[r][n], a[r], v.x, v.y);
                 }
             }
-            if (lane == 0) ring.read(ci);
+            ring.read(ci);
             if (++ci == S) ci = 0, cs++;
         } while (!head.y);
         const Unit old = unit_of((int)head.x);
@@ -437,7 +437,7 @@ __global__ void __launch_bounds__(A_TH, 1) k_attn(const f16* __restrict__ q, con
                     mma(o[d], p[0], x.x, x.y), mma(o[d], p[1], x.z, x.w), mma(o[d], p[2], y.x, y.y), mma(o[d], p[3], y.z, y.w);
                 }
             }
-            if (lane == 0) ring.read(ci);
+            ring.read(ci);
             if (++ci == A_S) ci = 0, cs++;
             if (st + A_S - 1 < NS) issue();
         }

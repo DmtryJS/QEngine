@@ -80,6 +80,44 @@ The model name in requests is `muse-glimmer-1.5-30b-qengine`.
 The text does not depend on the number of cards. One, two and three RTX 3090 gave the same bits in every comparison I ran, with and
 without P2P.
 
+## Turing (sm_75): 2× CMP 50 HX 20 GB (fork)
+
+This fork adds an **sm_75 (Turing) port for Muse Glimmer 1.5** on 2× CMP 50 HX 20 GB cards (CUDA 13.0, driver 610.43.03).
+It is a separate sm_75 build, not part of the upstream Ampere tuning:
+
+```bash
+ARCHS=75 bash src/models/glimmer/build.sh   # -> build_glimmer/ (sets -DGL_SMEM_LIMIT=65536)
+```
+
+The port uses the shared `src/common/kernels/cuda_compat.cuh` layer and 64 KB shared-memory layouts: `A_S` 4 → 2 in attention,
+compact prefill shapes and a smaller vision ring. `k_chunk` is disabled (its smallest valid shape still exceeds 64 KB) and
+`k_winzero` is off (needs ~101 KB). Turing has no `cp.async` or `mbarrier`: copies are synchronous 16-byte vector stores and
+barriers are shared-memory barriers with warp-aggregated arrivals (`__syncwarp()` + lane 0). Raw P2P on these cards is unusable
+(0.34 GB/s and a failed data check), so set `QE_P2P=0` (host-staged exchange through pinned RAM). Two cards keep a full copy of
+the weights for prompt-range prefill and split the decode rows; the DFlash-2 assistant works and is recommended.
+
+```bash
+ARCHS=75 bash src/models/glimmer/build.sh
+QE_DEVICES=0,1 QE_P2P=0 \
+QE_LIB=$PWD/build_glimmer/libqglimmer.so \
+GLIMMER_DRAFTER=/models/Muse-Glimmer-1.5-30B-INT4-assistant \
+server/run.sh 8081 --model /models/Muse-Glimmer-1.5-30B-INT4 --vision 1
+```
+
+Measured on 2× CMP 50 HX 20 GB with `glimmer_run` (CUDA 13.0):
+
+| point | result |
+|---|---:|
+| prefill: 1,024 fresh / 2,048 behind 23K / 2,048 behind 72K | ~2,520 / ~2,230 / ~1,920 tok/s |
+| decode: 4 prompts × 250 tokens (greedy and temp 1.0, seed 1234), drafter off | ~58.6 tok/s |
+| decode: the same, DFlash-2 drafter on | ~119.8 tok/s |
+| `glimmer_run --bits` (763 tokens) | 33 of 33 OK, 0 logits differ |
+| `glimmer_run --nll` (256 tokens) | NLL 1.5994, logits hash `30f5eea5b777fb0e` |
+
+The determinism regression is `python3 tests/glimmer_determinism_test.py EXE MODEL IDS [--devices 0] [--tokens 256] [--runs 3]`
+(compares the full logits hash of repeated runs; needs the cards free). The vision tower builds and the server reports
+`vision: ok`; image and long-context quality were not separately benchmarked in this port.
+
 ## What works
 
 - The same server and API as the other models: OpenAI `POST /v1/chat/completions` (streaming or not), Anthropic
