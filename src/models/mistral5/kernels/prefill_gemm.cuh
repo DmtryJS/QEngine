@@ -13,10 +13,22 @@ constexpr int BR = 4;                                    // weight format: bf16 
 enum { P_RAW = 0, P_ADD = 1, P_EXP = 2, P_FP8 = 3, P_RD = 4, P_RAW16 = 5, P_ADD16 = 6, P_MAP = 7 };   // epilogues, see PfG
 HD constexpr int xperm(int c) { return (c & ~31) | (((c >> 1) & 3) << 3) | (((c >> 3) & 3) << 1) | (c & 1); }
 HD constexpr int xcol(int p) { return (p & ~31) | (((p >> 1) & 3) << 3) | (((p >> 3) & 3) << 1) | (p & 1); }
-DI void cp16(void* s, const void* g) { asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"((unsigned)__cvta_generic_to_shared(s)), "l"(g) : "memory"); }
+DI void cp16(void* s, const void* g) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    *reinterpret_cast<uint4*>(s) = *reinterpret_cast<const uint4*>(g);   // sm75_compat.cuh: synchronous copy
+#else
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"((unsigned)__cvta_generic_to_shared(s)), "l"(g) : "memory");
+#endif
+}
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+DI void cp_commit() {}                          // the copies are synchronous on sm_75: nothing to commit or wait for
+DI void cp_wait() {}
+template <int N> DI void cp_wait_grp() {}
+#else
 DI void cp_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
 DI void cp_wait() { asm volatile("cp.async.wait_all;" ::: "memory"); }
 template <int N> DI void cp_wait_grp() { asm volatile("cp.async.wait_group %0;" ::"n"(N) : "memory"); }   // all groups but the last N
+#endif
 DI void ldm4(unsigned (&r)[4], const void* p) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];" : "=r"(r[0]), "=r"(r[1]), "=r"(r[2]), "=r"(r[3]) : "r"((unsigned)__cvta_generic_to_shared(p)) : "memory");
 }
@@ -228,7 +240,13 @@ DI unsigned sm32(const void* p) { return (unsigned)__cvta_generic_to_shared(p); 
 template <int O> DI unsigned lds1(unsigned a) { unsigned r; asm volatile("ld.shared.b32 %0, [%1 + %2];" : "=r"(r) : "r"(a), "n"(O)); return r; }
 template <int O> DI uint2 lds2(unsigned a) { uint2 r; asm volatile("ld.shared.v2.b32 {%0, %1}, [%2 + %3];" : "=r"(r.x), "=r"(r.y) : "r"(a), "n"(O)); return r; }
 template <int O> DI uint4 lds4(unsigned a) { uint4 r; asm volatile("ld.shared.v4.b32 {%0, %1, %2, %3}, [%4 + %5];" : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w) : "r"(a), "n"(O)); return r; }
-DI void cp16s(unsigned s, const void* g) { asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(s), "l"(g) : "memory"); }
+DI void cp16s(unsigned s, const void* g) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    sm75::cp16(s, g);
+#else
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(s), "l"(g) : "memory");
+#endif
+}
 DI uint4 ldg4(const char* p) { uint4 r; asm volatile("ld.global.nc.v4.b32 {%0, %1, %2, %3}, [%4];" : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w) : "l"(p)); return r; }
 // FP8 fragments of 32 columns: a lane's word w makes the bf16 pairs a (row g) and b (row g + 8). A pair of codes is a pair of fp16 values * 2^8 (subnormals too), which the float
 // pipe widens and scales: 7 integer instructions a word instead of 15. e0, e1: scales of the two rows; the sums come out 2^8 too small
@@ -412,7 +430,10 @@ template <int F, int WB, int EP, bool JOIN, int N = PF_N> __global__ void __laun
             W::frag(a, wt, b, 2 * ks + b, sc, warp, lane);
             const unsigned a0[4] = {a[0], a[1], a[2], a[3]}, a1[4] = {a[4], a[5], a[6], a[7]};
             const uint4* xq = (const uint4*)xt + g * 8 + ((b * 4 + t) ^ ((g & 1) << 2));
-            pf_run4<64, N>(xq, nt, [&](int i, const uint4& v) { mma_bf(c[i], a0, v.x, v.y); }, [&](int i, const uint4& v) { mma_bf(c[i], a1, v.z, v.w); });
+            if constexpr (F == F4 || F == F4C)
+                pf_run4<64, N>(xq, nt, [&](int i, const uint4& v) { mma_bf_wide(c[i], a0, v.x, v.y); }, [&](int i, const uint4& v) { mma_bf_wide(c[i], a1, v.z, v.w); });
+            else
+                pf_run4<64, N>(xq, nt, [&](int i, const uint4& v) { mma_bf(c[i], a0, v.x, v.y); }, [&](int i, const uint4& v) { mma_bf(c[i], a1, v.z, v.w); });
         }
     }
     float fa = (WOVEN ? F8_FIN : W::fin) * qa, fb = (WOVEN ? F8_FIN : W::fin) * qb;

@@ -14,8 +14,16 @@
 
 namespace m5 {
 
+// An SM's limits [m5-sm75]: Turing (sm_75) 1024 threads and 64 KB of shared memory, Ampere and newer 1536 and 100 KB. The build
+// sets M5_SM75 for ARCHS=75 (build.sh); the device queries of the launches (step_launch.cuh on_card, prefill.cuh fits) are the
+// same numbers at run time
+#if defined(M5_SM75) && M5_SM75
+constexpr int SM_THREADS = 1024, SM_SHARED = 65536;
+#else
+constexpr int SM_THREADS = 1536, SM_SHARED = 102400;
+#endif
 // Blocks of T threads of one kernel that an SM holds at the same time. Registers go to a warp in pieces of 8; an SM has `file` of them for all its threads
-struct SmLimits { int file = 65536, threads = 1536, shared = 102400; };
+struct SmLimits { int file = 65536, threads = SM_THREADS, shared = SM_SHARED; };
 inline int sm_blocks(int regs, int shared, int T, const SmLimits& s = {}) {
     const int a = std::max(8, (regs + 7) / 8 * 8), w = (T + 31) / 32;
     return std::min({s.file / 32 / a / w, s.threads / (w * 32), s.shared / std::max(1, shared)});

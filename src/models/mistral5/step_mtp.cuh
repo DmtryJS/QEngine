@@ -258,7 +258,7 @@ struct Depth {                                           // of one step
 
 void Engine::feed(int seq, const std::vector<int>& toks, int next) {
     Impl& e = *m;
-    MCHECK(e.cfg.mtp && e.tab, "feed() needs Config::mtp");
+    MCHECK(e.tab, "feed() needs steps with several rows (Config::rows > 1)");
     const int N = std::min(e.cfg.rows, MTPR);
     for (size_t i = 0; i < toks.size(); i += N) {
         std::vector<Row> rows;
@@ -267,6 +267,7 @@ void Engine::feed(int seq, const std::vector<int>& toks, int next) {
         for (size_t j = i; j < std::min(toks.size(), i + N); j++) rows.push_back({seq, p + (int)(j - i), toks[j]});
         step(rows), commit({{seq, (int)rows.size()}});
         if (e.sbad[seq]) check_bad(e.sbad[seq], seq, "the prompt");
+        if (!e.cfg.mtp) continue;   // no MTP layer: plain steps only (M5_MTP=0)
         for (size_t j = 0; j < rows.size(); j++) mr.push_back({rows[j].pos, i + j + 1 < toks.size() ? toks[i + j + 1] : next, e.last.at[j]});
         e.mtp_wait(e.mtp_launch(mr, seq, rows.back().pos));
     }
@@ -276,7 +277,7 @@ void Engine::feed(int seq, const std::vector<int>& toks, int next) {
 // Per piece 0, or where a NaN or Inf was (as bad_at): that sequence stops there, the others go on
 std::vector<unsigned> Engine::feed_multi(const std::vector<Feed>& v) {
     Impl& e = *m;
-    MCHECK(e.cfg.mtp && e.tab, "feed_multi() needs Config::mtp and steps with several rows");
+    MCHECK(e.tab, "feed_multi() needs steps with several rows (Config::rows > 1)");
     std::vector<size_t> at(v.size(), 0);
     std::vector<unsigned> bad(v.size(), 0);
     for (;;) {
@@ -303,7 +304,7 @@ std::vector<unsigned> Engine::feed_multi(const std::vector<Feed>& v) {
             for (int j = 0; j < size[w]; j++) in.push_back({f.seq, rows[o + j].pos, a + j + 1 < f.toks.size() ? f.toks[a + j + 1] : f.next, e.last.at[o + j]});
             a += size[w];
         }
-        if (!in.empty()) e.batch_launch(in, SIZES[size_for((int)in.size())], true);   // ordered with the steps on the cards' streams: nobody waits for it
+        if (!in.empty() && e.cfg.mtp) e.batch_launch(in, SIZES[size_for((int)in.size())], true);   // ordered with the steps on the cards' streams: nobody waits for it
     }
     return bad;
 }
@@ -313,11 +314,32 @@ std::vector<unsigned> Engine::feed_multi(const std::vector<Feed>& v) {
 bool Engine::round(Gen& g) {
     Impl& e = *m;
     e.alive();
-    MCHECK(e.cfg.mtp && e.tab, "decoding with drafts needs Config::mtp");
+    MCHECK(e.tab, "round() needs steps with several rows (Config::rows > 1)");
     MCHECK(g.seq >= 0 && g.seq < e.cfg.seqs && g.tok >= 0 && g.tok < VOCAB, "sequence %d or its token %d", g.seq, g.tok);
     int pos = e.spos[g.seq];
     if (g.left <= 0) { g.stop = Stop::length; return false; }
     if (pos >= e.cfg.ctx) { g.stop = Stop::context; return false; }
+    if (!e.cfg.mtp) {                                        // M5_MTP=0: plain decoding, no MTP layer or drafter pass
+        std::vector<Row> rows{{g.seq, pos, g.tok, true, g.masks}};
+        const double t0 = now_s(), h0 = e.host_secs;
+        const auto a = step(rows);
+        commit({{g.seq, 1}});
+        const bool lost = a[0] < 0, eos = g.o.eos >= 0 && a[0] == g.o.eos, end = lost || eos;
+        g.st.steps++, g.st.rows++, g.st.hist[0]++;
+        g.st.worst = std::max(g.st.worst, now_s() - t0), g.st.host += e.host_secs - h0;
+        if (!lost) g.out.push_back(a[0]), g.st.tokens++;
+        g.left -= !lost;
+        pos++;
+        if (g.ready) g.ready(g);
+        if (lost) check_bad(e.sbad[g.seq], g.seq, "position " + std::to_string(pos - 1));
+        g.tok = a[0];
+        g.drafts.clear(), g.conf.clear();
+        if (end || g.left <= 0 || pos >= e.cfg.ctx) {
+            g.stop = eos ? Stop::eos : g.left <= 0 ? Stop::length : Stop::context;
+            return false;
+        }
+        return true;
+    }
     const int D = std::min({g.o.depth, e.cfg.rows - 1, MTPR - 1});
     std::vector<int>& dr = g.drafts;
     LkSeq* lk = e.lks(g.seq);                                // lookup drafts (Config::lookup); 0: off

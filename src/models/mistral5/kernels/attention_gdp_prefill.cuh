@@ -16,6 +16,7 @@ struct PfGdpP {
     const float *y, *db;                                 // raw projections [T][6144], decay + beta [T][32]
     const float4* cw; const float *hist, *ea, *dt;       // taps, ring of raw projections
     unsigned* z; float *S, *o;                           // scratch; state; output [T][512] before the gate
+    __half* xg;                                          // [m5-sm75] X of k_pf_prep in global memory: one [GU][192] buffer per block (the rest of the kernel's shared memory is the shared one)
     int T, pos;
 };
 // Groups of 32 tokens end at multiples of 32 of the conversation, not of the piece, so the state behind a prompt does not depend on where the prompt was cut (at such multiples). The first
@@ -48,13 +49,37 @@ template <int R> DI void fr_b(unsigned (&b)[4], const __half* X, int n0, int k0,
 template <int R> DI void fr_bt(unsigned (&b)[4], const __half* X, int n0, int k0, int lane) {   // B from X [k][n]
     const int m = lane >> 3; ldm4t(b, X + hat<R>(k0 + (lane & 7) + 8 * (m & 1), n0 + 8 * (m >> 1)));
 }
+#if defined(M5_SM75) && M5_SM75
+// [m5-sm75] the two fragment reads of X when X lies in global memory (ldmatrix needs shared addresses): the element each lane
+// gets of a .trans ldmatrix of the tiles above: lane l = 4 g + t holds rows 2 t, 2 t + 1 of the tile in column g
+DI void fr_bt_g(unsigned (&b)[4], const __half* X, int n0, int k0, int lane) {   // fr_bt<192> from global memory
+    const int g = lane >> 2, t = lane & 3;
+#pragma unroll
+    for (int q = 0; q < 4; q++) {
+        const int r = k0 + 8 * (q & 1) + 2 * t, c = n0 + 8 * (q >> 1) + g;
+        b[q] = (unsigned)__half_as_ushort(X[hat<192>(r, c)]) | (unsigned)__half_as_ushort(X[hat<192>(r + 1, c)]) << 16;
+    }
+}
+DI void fr_x_g(unsigned (&x)[2], const __half* X, int c0, int k0, int lane) {    // the two 8 x 8 pieces of fr_x from global memory
+    const int g = lane >> 2, t = lane & 3;
+    const int r = k0 + 2 * t, r1 = r + 8, c = c0 + g;
+    x[0] = (unsigned)__half_as_ushort(X[hat<192>(r, c)]) | (unsigned)__half_as_ushort(X[hat<192>(r + 1, c)]) << 16;
+    x[1] = (unsigned)__half_as_ushort(X[hat<192>(r1, c)]) | (unsigned)__half_as_ushort(X[hat<192>(r1 + 1, c)]) << 16;
+}
+#endif
 // k_pf_prep: a block per SM (or per item, if those are fewer); an item is a head x 32 tokens, taken by ticket. Two crews of warps work on two items at a time: PREP_A warps read
 // 100 KB of raw projections and form keys, queries and values in registers, PREP_B warps solve the item before in shared memory. The reading and the many scalar instructions of
 // the one hide behind the tensor-core chains of the other. Rows are not prefetched into L2: DRAM is nearly the bound (352 MB per 8,192 tokens), and an item ahead for every SM is
 // more than L2 holds, so rows would be read twice.
 constexpr int PREP_A = 12, PREP_B = 8, PREP_T = (PREP_A + PREP_B) * 32;
 constexpr int PREP_C = 4 * GU + GC;                      // factors of an item: b, b g, g_C / g, log g per update; g per token
+// [m5-sm75] Turing has 64 KB of shared memory an SM: X = [W | U~] (GU x 192 fp16 = 36 KB, the largest piece) lies in global memory,
+// one buffer per block (PfGdpP::xg); the algorithm, the layouts and the bits are the same
+#if defined(M5_SM75) && M5_SM75
+constexpr int PF_PREP_SMEM = (GU * 128 + GC * 128 + GU * 96 + 6 * 256 + GC * 96) * 2 + 2 * PREP_C * 4 + 16;
+#else
 constexpr int PF_PREP_SMEM = (GU * 128 + GU * 192 + GC * 128 + GU * 96 + 6 * 256 + GC * 96) * 2 + 2 * PREP_C * 4 + 16;
+#endif
 __device__ u64 g_prep_tk;                                // ticket counter of the card's current launch, whose number is in the bits above: launches of a card run one after another
 constexpr int TK_BITS = 24;                              // for the tickets of a launch (an 8K chunk: 3,084 items and one more per block). 40 bits are left for the launches: 34 years at 1,000 a second
 DI void bar_a() { asm volatile("bar.sync 1, %0;" ::"n"(PREP_A * 32) : "memory"); }
@@ -62,7 +87,12 @@ DI void bar_b() { asm volatile("bar.sync 2, %0;" ::"n"(PREP_B * 32) : "memory");
 DI float sigm(float x) { return 1.f / (1.f + expf(-x)); }
 __global__ void __launch_bounds__(PREP_T) k_pf_prep(const __grid_constant__ PfGdpP p, u64 tag) {
     extern __shared__ __align__(16) char sm[];
+#if defined(M5_SM75) && M5_SM75
+    __half *K = (__half*)sm, *Q = K + GU * 128, *L = Q + GC * 128, *Th = L + GU * 96, *A = Th + 6 * 256;
+    __half* X = p.xg + (size_t)blockIdx.x * GU * 192;    // X = [W | U~]
+#else
     __half *K = (__half*)sm, *X = K + GU * 128, *Q = X + GU * 192, *L = Q + GC * 128, *Th = L + GU * 96, *A = Th + 6 * 256;   // X = [W | U~]
+#endif
     float* fac = (float*)(A + GC * 96);                  // factors of two items, by turn
     int* tkt = (int*)(fac + 2 * PREP_C);
     const int t = threadIdx.x, lane = t & 31, items = pf_groups(p.pos, p.T) * GHC;
@@ -234,8 +264,12 @@ __global__ void __launch_bounds__(PREP_T) k_pf_prep(const __grid_constant__ PfGd
     bar_b();
     // blocked forward substitution on the 192 columns of X: a warp has 3 of its 24 column tiles
     auto fr_x = [&](unsigned (&x)[2], int v, int k0) {   // B fragment of X^T for the warp's tile v, rows k0 .. k0 + 15: two 8 x 8 pieces
+#if defined(M5_SM75) && M5_SM75
+        fr_x_g(x, X, (warp * 3 + v) * 8, k0, lane);
+#else
         const __half* q = X + hat<192>(k0 + (lane & 15), (warp * 3 + v) * 8);
         asm volatile("ldmatrix.sync.aligned.m8n8.x2.trans.shared.b16 {%0,%1}, [%2];" : "=r"(x[0]), "=r"(x[1]) : "r"((unsigned)__cvta_generic_to_shared(q)) : "memory");
+#endif
     };
     auto xst = [&](int r0, int v, const float (&s)[4]) {
 #pragma unroll
@@ -294,7 +328,11 @@ __global__ void __launch_bounds__(PREP_T) k_pf_prep(const __grid_constant__ PfGd
         for (int k = 0; k < 6; k++) {
             unsigned a[4], x[4];
             fr_at<128>(a, K, mt * 16, k * 16, lane);
+#if defined(M5_SM75) && M5_SM75
+            fr_bt_g(x, X, q * 16, k * 16, lane);
+#else
             fr_bt<192>(x, X, q * 16, k * 16, lane);
+#endif
             mma(s0, a, x[0], x[1]), mma(s1, a, x[2], x[3]);
         }
         if (q < 8) ((uint4*)z)[(mt * 8 + q) * 32 + lane] = make_uint4(hp(-s0[0], -s0[1]), hp(-s0[2], -s0[3]), hp(-s1[0], -s1[1]), hp(-s1[2], -s1[3]));
@@ -311,7 +349,11 @@ __global__ void __launch_bounds__(PREP_T) k_pf_prep(const __grid_constant__ PfGd
         for (int k = 0; k < 6; k++) {
             unsigned a[4], x[4];
             fr_a<96>(a, A, mt * 16, k * 16, lane);
+#if defined(M5_SM75) && M5_SM75
+            fr_bt_g(x, X, q * 16, k * 16, lane);
+#else
             fr_bt<192>(x, X, q * 16, k * 16, lane);
+#endif
             mma(s0, a, x[0], x[1]), mma(s1, a, x[2], x[3]);
         }
         if (q < 8) {
