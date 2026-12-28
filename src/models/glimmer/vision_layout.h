@@ -18,6 +18,12 @@
 #define GLV_HD inline
 #endif
 
+// Shared memory of a block of the tower: ~99 KB on Ampere and newer, 64 KB on Turing (a build for sm_75 sets GL_SMEM_LIMIT, config.h)
+#ifndef GL_SMEM_LIMIT
+#define GL_SMEM_LIMIT 101376
+#endif
+constexpr int GLV_SMEM = GL_SMEM_LIMIT;
+
 namespace glv {
 
 enum { W_I4 = 0, W_I8 = 1, W_F16 = 2 };

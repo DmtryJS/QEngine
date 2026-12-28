@@ -18,6 +18,7 @@
 // arch: public (kernel benches in tools/glimmer)
 #pragma once
 #include "../attention_plan.h"
+#include "../config.h"
 #include "exchange_link.cuh"
 #include "format.cuh"
 
@@ -50,12 +51,13 @@ struct AttP {
 };
 constexpr int A_W = UTILES, A_LD = 4;                        // warps with rows; in global layers: warps that only load key tiles
 template <bool GLOB> constexpr int A_TH = (A_W + (GLOB ? A_LD : 0)) * 32;   // threads of a block
-constexpr int A_S = 4, A_LA = 2, A_JG = 4, A_NAP = 200;   // slots, tiles a warp fills ahead, groups of 8 keys scored at once; ns between two questions of a loading warp (50 to 500: the same time)
+constexpr int A_S = GL_SMEM >= 98368 ? 4 : 2;                // slots: 4 on Ampere (A_SMEM<true> 98,896 B), 2 where a block has 64 KB (64,816 B)
+constexpr int A_LA = 2, A_JG = 4, A_NAP = 200;              // tiles a warp fills ahead, groups of 8 keys scored at once; ns between two questions of a loading warp (50 to 500: the same time)
 struct Yes { static constexpr bool value = true; };
 struct No { static constexpr bool value = false; };
 constexpr int A_Q = A_S * T8_B, A_BAR = A_Q + UROWS * HD, A_MQ = A_BAR + 2 * A_S * 8, A_LO = A_MQ + 16;   // A_LO (global layers): {L, off} of a lane between two tiles
 template <bool GLOB> constexpr int A_SMEM = A_LO + (GLOB ? UROWS * 32 : 0);   // of a block
-static_assert(A_SMEM<true> <= 101376, "shared memory of an SM");
+static_assert(A_SMEM<true> <= GL_SMEM, "shared memory of a block");
 constexpr float A_LOG = 0.08838834764831845f * 1.4426950408889634f;   // log2(e) / sqrt(128)
 
 // pairs of fp16 values in a register
@@ -63,39 +65,28 @@ DI uint32_t hu(__half2 v) { return *reinterpret_cast<const uint32_t*>(&v); }
 DI __half2 uh(uint32_t v) { return *reinterpret_cast<const __half2*>(&v); }
 #ifndef GL_ON_HOST
 DI void mma_u8(uint32_t (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-        : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+    sm75::mma_int8_u<true, false>(c, a, b0, b1);
 }
 DI void mma_u8_0(uint32_t (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1, const uint4& m) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};"
-        : "=r"(c[0]), "=r"(c[1]), "=r"(c[2]), "=r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(m.x), "r"(m.y), "r"(m.z), "r"(m.w));
+    sm75::mma_int8_u0<true, false>(c, a, b0, b1, m);
 }
 DI __half2 h2ex2(__half2 x) { uint32_t y; asm("ex2.approx.f16x2 %0, %1;" : "=r"(y) : "r"(hu(x))); return uh(y); }
 DI float ex2(float x) { float y; asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x)); return y; }
 DI void touch(const void* p) { uint32_t v; asm volatile("ld.global.u32 %0, [%1];" : "=r"(v) : "l"(p)); }
 DI void ahead(const void* p) { asm volatile("prefetch.global.L2 [%0];" ::"l"(p)); }   // into L2
 // barrier objects in shared memory: a phase ends when `count` have arrived; whoever waits asks for the parity of the phases that have ended
-DI void bar_init(unsigned at, int count) { asm volatile("mbarrier.init.shared.b64 [%0], %1;" ::"r"(at), "r"(count) : "memory"); }
-DI void bar_wait(unsigned at, unsigned parity) {
-    uint32_t ok;
-    do { asm volatile("{ .reg .pred p; mbarrier.test_wait.parity.shared.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }" : "=r"(ok) : "r"(at), "r"(parity) : "memory"); } while (!ok);
-}
+DI void bar_init(unsigned at, int count) { sm75::barrier_init(at, (unsigned)count); }
+DI void bar_wait(unsigned at, unsigned parity) { while (!sm75::barrier_ready(at, parity)) ; }
 DI void bar_wait_asleep(unsigned at, unsigned parity) {      // with naps between the questions, for a warp that is ahead: a question is five instructions of a scheduler that others need
-    for (;;) {
-        uint32_t ok;
-        asm volatile("{ .reg .pred p; mbarrier.test_wait.parity.shared.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }" : "=r"(ok) : "r"(at), "r"(parity) : "memory");
-        if (ok) return;
-        asm volatile("nanosleep.u32 %0;" ::"r"(A_NAP));
-    }
+    while (!sm75::barrier_ready(at, parity)) asm volatile("nanosleep.u32 %0;" ::"r"(A_NAP));
 }
 DI void bar_arrive_flat(unsigned at) {                        // bar_arrive without a branch, for the middle of a loop
-    unsigned long long z;
-    asm volatile("{ .reg .pred p; setp.eq.u32 p, %2, 0; @p mbarrier.arrive.shared.b64 %0, [%1]; }" : "=l"(z) : "r"(at), "r"(threadIdx.x & 31) : "memory");
+    if ((threadIdx.x & 31) == 0) sm75::barrier_arrive(at);
 }
 DI void bar_arrive(unsigned at) {                             // of a warp, behind all its loads and stores
-    if ((threadIdx.x & 31) == 0) { unsigned long long z; asm volatile("mbarrier.arrive.shared.b64 %0, [%1];" : "=l"(z) : "r"(at) : "memory"); }
+    if ((threadIdx.x & 31) == 0) sm75::barrier_arrive(at);
 }
-DI void bar_arrive_copies(unsigned at) { asm volatile("cp.async.mbarrier.arrive.noinc.shared.b64 [%0];" ::"r"(at) : "memory"); }   // of a thread, once its copies are there
+DI void bar_arrive_copies(unsigned at) { sm75::barrier_arrive_after_copy(at); }   // of a thread, once its copies are there
 DI void grid_barrier(unsigned* s, int grid) {                // counts arrivals; a round = grid of them
     __threadfence();
     __syncthreads();
@@ -662,8 +653,8 @@ template <bool GLOB, bool DEC, int GIN = 0, int KEYS = KEYS_ALL> __global__ void
         if (KEYS == KEYS_REST && fr && warp < 8)              // asked for beside the parts
 #pragma unroll
             for (int i = 0; i < 2; i++) if (i < s.front) fx[i] = ld4v(fr + i * a.front_half + tid * 16), fy[i] = ld4v(fr + i * a.front_half + 4096 + g * 16);
-        constexpr int SLOT = 4096 + 128, AHEAD = 21;          // bytes of a part: values, then {max, weight} of 16 rows
-        static_assert(AHEAD * SLOT <= A_SMEM<GLOB> - 1024, "the rows' largest values lie behind the staged parts");
+        constexpr int SLOT = 4096 + 128, AHEAD = (A_SMEM<GLOB> - 1024) / SLOT < 21 ? (A_SMEM<GLOB> - 1024) / SLOT : 21;   // bytes of a part: values, then {max, weight} of 16 rows. 21 on Ampere, 15 (global) / 13 (window) where a block has 64 KB
+        static_assert(AHEAD >= 8 && AHEAD * SLOT <= A_SMEM<GLOB> - 1024, "the rows' largest values lie behind the staged parts");
         uint32_t gt[2][2] = {};                               // the gate's rows, asked for together with the parts
         if (warp < 8)
 #pragma unroll

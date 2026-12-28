@@ -1,7 +1,16 @@
 // Muse Glimmer 1.5 30B: the text model's constants (config.json of the INT4 checkpoint; the loader compares them with the file).
 #pragma once
 
+// Shared memory of a block, in bytes: what the kernels of the model lay out (101,376 on Ampere and newer, 65,536 on Turing).
+// The layouts are compile-time constants, so a build for sm_75 sets GL_SMEM_LIMIT=65536 (build.sh does it for ARCHS with 75 only).
+#ifndef GL_SMEM_LIMIT
+#define GL_SMEM_LIMIT 101376
+#endif
+
 namespace gl {
+
+constexpr int GL_SMEM = GL_SMEM_LIMIT;
+constexpr int GL_SMEM_WZ = 101264;                            // the window kernel of a round (attention_zero.cuh): needs the larger one
 
 constexpr int HID = 6656, FFN = 19968, VOCAB = 202048, LAYERS = 52, HEADS = 32, KV_HEADS = 2;
 constexpr float QK_SCALE = 3.87f, OUT_MULT = 0.19611613513818404f, SOFTCAP = 20.f, ROPE_THETA = 500000.f;

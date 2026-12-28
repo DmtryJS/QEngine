@@ -325,10 +325,7 @@ template <int NT, bool STEER, int KIND> DI void layer_job(const Stream& p, const
     const int B = gridDim.x, T = p.T;
     volatile int* const flag = reinterpret_cast<int*>(sm);    // the job whose gate is open; whose scales are there
     float* const rowf = reinterpret_cast<float*>(sm + UN_FIX - 128);
-    auto wait = [&](unsigned a, unsigned parity) {
-        uint32_t ok;
-        do { asm volatile("{ .reg .pred p; mbarrier.test_wait.parity.shared.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }" : "=r"(ok) : "r"(a), "r"(parity) : "memory"); } while (!ok);
-    };
+    auto wait = [&](unsigned a, unsigned parity) { gl_bar_wait(a, parity); };
     // ---- a row of a job's input, by the first 13 warps of the first T blocks
     auto row_work = [&]() {
         const int tid = stay(threadIdx.x), b = stay(blockIdx.x);
@@ -376,8 +373,8 @@ template <int NT, bool STEER, int KIND> DI void layer_job(const Stream& p, const
     if (tid == 0)
 #pragma unroll 1
         for (int i = 0; i < O.A; i++) {
-            asm volatile("mbarrier.init.shared.b64 [%0], %1;" ::"r"(bar + i * 16), "r"(32) : "memory");
-            asm volatile("mbarrier.init.shared.b64 [%0], %1;" ::"r"(bar + i * 16 + 8), "r"(O.n) : "memory");
+            gl_bar_init(bar + i * 16, 32);
+            gl_bar_init(bar + i * 16 + 8, O.n);
         }
     if (O.sums)
 #pragma unroll 1
@@ -501,7 +498,7 @@ template <int NT, bool STEER, int KIND> DI void layer_job(const Stream& p, const
                         o[0] += term(c[a][0], v0, a0), o[1] += term(c[a][1], v1, a0), o[2] += term(c[a][2], v0, a1), o[3] += term(c[a][3], v1, a1);
                     }
                     {
-                        if (lane == 0) { unsigned long long e; asm volatile("mbarrier.arrive.shared.b64 %0, [%1];" : "=l"(e) : "r"(bar + slot * 16 + 8) : "memory"); }
+                        if (lane == 0) gl_bar_arrive(bar + slot * 16 + 8);
                         __syncwarp();
                         slot += O.c, xa += O.c * O.act, terms++;
                         if (slot >= O.A) slot -= O.A, round++, xa -= O.A * O.act;
@@ -622,7 +619,7 @@ template <int NT, bool STEER, int KIND> DI void layer_job(const Stream& p, const
                     cp16(d, s, ok[a]), cp16(d + 512, s + 64, ok[a]), cp16(d + 1024, s + 128, ok[a]), cp16(d + 1536, s + 192, ok[a]);
                 }
                 if (lane < NT * 2) cp16(at + NT * 2048 + lane * 16, xs + (size_t)gr * lds);
-                asm volatile("cp.async.mbarrier.arrive.noinc.shared.b64 [%0];" ::"r"(bar + slot * 16) : "memory");
+                gl_bar_copies(bar + slot * 16);
                 if (warp == UN_W && fresh) {                 // the scales of the rows, once for all tiles of the SM: thousands of threads that read these few words in device memory queue up at one place of L2
 #pragma unroll 1
                     for (int r = lane; r < T; r += 32) reinterpret_cast<float*>(sm + (scale - s0))[r] = a8_scale(__ldcg(J.x.amax + r));

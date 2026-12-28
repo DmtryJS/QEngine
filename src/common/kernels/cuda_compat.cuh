@@ -137,6 +137,24 @@ __device__ __forceinline__ void mma_int8(Acc& c0, Acc& c1, Acc& c2, Acc& c3,
 }
 
 // ---- the fragment-array call shape of the Mistral 5 kernels: float (&c)[4], const uint32_t (&a)[4], b0, b1 ----
+
+// m16n8k32 int8 with the accumulator as uint32 words (the Glimmer 1.5 form), and its form that starts from a register quad.
+// Same four Turing tiles as mma_int8 above: a0/a1 rows 0..7 / 8..15 of k 0..15, a2/a3 the same of k 16..31.
+template <bool UnsignedA, bool UnsignedB>
+__device__ __forceinline__ void mma_int8_u(uint32_t (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    mma_int8_tile<UnsignedA, UnsignedB>(c[0], c[1], a[0], b0);
+    mma_int8_tile<UnsignedA, UnsignedB>(c[2], c[3], a[1], b0);
+    mma_int8_tile<UnsignedA, UnsignedB>(c[0], c[1], a[2], b1);
+    mma_int8_tile<UnsignedA, UnsignedB>(c[2], c[3], a[3], b1);
+}
+
+template <bool UnsignedA, bool UnsignedB>
+__device__ __forceinline__ void mma_int8_u0(uint32_t (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1, const uint4& m) {
+    c[0] = m.x, c[1] = m.y, c[2] = m.z, c[3] = m.w;
+    mma_int8_u<UnsignedA, UnsignedB>(c, a, b0, b1);
+}
+
+// the fragment-array form of mma_fp16 (the Glimmer 1.5 / Mistral 5 call shape)
 __device__ __forceinline__ void mma_fp16(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
     mma_fp16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
 }
@@ -190,6 +208,10 @@ __device__ __forceinline__ void copy_to_shared(unsigned dest, Address source, un
             valid > unsigned(offset) ? src[offset / sizeof(uint32_t)] : 0;
     }
 }
+
+// the Glimmer 1.5 call shape of cp.async: 4 bytes, and 16 bytes that zero-fill when `ok` is false
+__device__ __forceinline__ void cp4(unsigned dest, const void* g) { copy_to_shared<4>(dest, g); }
+__device__ __forceinline__ void cp16_ok(unsigned dest, const void* g, bool ok) { copy_to_shared<16>(dest, g, ok ? 16u : 0u); }
 
 __device__ __forceinline__ void copy_commit() { asm volatile("" ::: "memory"); }
 
@@ -300,6 +322,52 @@ __device__ __forceinline__ void mma_int8(Acc& c0, Acc& c1, Acc& c2, Acc& c3,
     }
 }
 
+// m16n8k32 int8 with the accumulator as uint32 words, and its form that starts from a register quad (the Glimmer 1.5 form)
+template <bool UnsignedA, bool UnsignedB>
+__device__ __forceinline__ void mma_int8_u(uint32_t (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    if constexpr (UnsignedA && !UnsignedB) {
+        asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                     : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+    } else if constexpr (UnsignedA && UnsignedB) {
+        asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.u8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                     : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+    } else if constexpr (UnsignedB) {
+        asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.u8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                     : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+    } else {
+        asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                     : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+    }
+}
+
+template <bool UnsignedA, bool UnsignedB>
+__device__ __forceinline__ void mma_int8_u0(uint32_t (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1, const uint4& m) {
+    c[0] = m.x, c[1] = m.y, c[2] = m.z, c[3] = m.w;
+    mma_int8_u<UnsignedA, UnsignedB>(c, a, b0, b1);
+}
+
+// the fragment-array forms of the Mistral 5 kernels, so that the engines build for both arches
+__device__ __forceinline__ void mma_fp16(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    mma_fp16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+}
+__device__ __forceinline__ void mma_bf16(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    mma_bf16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+}
+__device__ __forceinline__ void mma_bf16_wide(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    mma_bf16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+}
+__device__ __forceinline__ void mma_bf16_fast(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    mma_bf16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+}
+__device__ __forceinline__ void mma_bf16_f16b(float (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    mma_bf16(c[0], c[1], c[2], c[3], a[0], a[1], a[2], a[3], b0, b1);
+}
+template <bool UnsignedA, bool UnsignedB>
+__device__ __forceinline__ void mma_int8(int (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+    uint32_t c0 = uint32_t(c[0]), c1 = uint32_t(c[1]), c2 = uint32_t(c[2]), c3 = uint32_t(c[3]);
+    mma_int8<UnsignedA, UnsignedB>(c0, c1, c2, c3, a[0], a[1], a[2], a[3], b0, b1);
+    c[0] = int(c0), c[1] = int(c1), c[2] = int(c2), c[3] = int(c3);
+}
 template <int Bytes, typename Address>
 __device__ __forceinline__ void copy_to_shared(unsigned dest, Address source, unsigned valid = Bytes) {
     if constexpr (Bytes == 16) {
@@ -311,6 +379,11 @@ __device__ __forceinline__ void copy_to_shared(unsigned dest, Address source, un
                      :: "r"(dest), "l"(source), "n"(Bytes), "r"(valid) : "memory");
     }
 }
+
+// the Mistral 5 and Glimmer 1.5 call shapes of cp.async: 8 bytes, 4 bytes, and 16 bytes that zero-fill when `ok` is false
+__device__ __forceinline__ void cp8(unsigned dest, const void* g) { copy_to_shared<8>(dest, g); }
+__device__ __forceinline__ void cp4(unsigned dest, const void* g) { copy_to_shared<4>(dest, g); }
+__device__ __forceinline__ void cp16_ok(unsigned dest, const void* g, bool ok) { copy_to_shared<16>(dest, g, ok ? 16u : 0u); }
 
 __device__ __forceinline__ void copy_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
 

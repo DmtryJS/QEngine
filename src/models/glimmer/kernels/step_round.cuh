@@ -141,17 +141,14 @@ __global__ void __launch_bounds__((PRO ? 16 : W * TW + XW) * 32, 1) k_round(cons
     if (tid == 0) {
         *reinterpret_cast<uint4*>(sm + S * P::ST + RD_REC * P::RB) = make_uint4(MAGIC_BITS, MAGIC_BITS, MAGIC_BITS, MAGIC_BITS);
         for (int i = 0; i < S && na; i++) {
-            asm volatile("mbarrier.init.shared.b64 [%0], %1;" ::"r"(b0 + i * 8), "r"(A + nhw * 32) : "memory");
-            asm volatile("mbarrier.init.shared.b64 [%0], %1;" ::"r"(b0 + (S + i) * 8), "r"(na) : "memory");
+            gl_bar_init(b0 + i * 8, A + nhw * 32);
+            gl_bar_init(b0 + (S + i) * 8, na);
         }
         if (PRO && b == 0)
             for (int i = 0; i < RD_GATES; i++) if (i != p.word) p.gate[i] = 0;
     }
     __syncthreads();
-    auto wait = [&](unsigned bar, unsigned parity) {
-        uint32_t ok;
-        do { asm volatile("{ .reg .pred p; mbarrier.test_wait.parity.shared.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }" : "=r"(ok) : "r"(bar), "r"(parity) : "memory"); } while (!ok);
-    };
+    auto wait = [&](unsigned bar, unsigned parity) { gl_bar_wait(bar, parity); };
     // ---- loader: running sources of this thread, for the round that is being asked for
     const uint4* wg[MR];
     const int8_t* xg[NT];
@@ -229,7 +226,7 @@ __global__ void __launch_bounds__((PRO ? 16 : W * TW + XW) * 32, 1) k_round(cons
                             else { const int v = (q - nrw) * 4; cp16(e + P::ROWS * 4 + v * 4, x.xs + (size_t)gr * x.ldt + (v < nt ? v : 0)); }
                         }
                     }
-                    asm volatile("cp.async.mbarrier.arrive.noinc.shared.b64 [%0];" ::"r"(b0 + hi * 8) : "memory");
+                    gl_bar_copies(b0 + hi * 8);
                     if (++hi == S) hi = 0, hs++;
                 }
             }
@@ -264,7 +261,7 @@ __global__ void __launch_bounds__((PRO ? 16 : W * TW + XW) * 32, 1) k_round(cons
                 for (int c = 0; c < CW; c++) if (tid + i * A < P::TOK * 4) cp16(d + P::WB + c * P::TOK * 64 + (tid + i * A) * 16, xg[i] + (cst + c) * 64, xok[i]);
         if (!nhw && k == 0) records(0);
         if (!nhw && k % SPG == SPG - 1 && k + 1 < NK) records(k / SPG + 1);
-        asm volatile("cp.async.mbarrier.arrive.noinc.shared.b64 [%0];" ::"r"(b0 + ii * 8) : "memory");
+        gl_bar_copies(b0 + ii * 8);
         if (++ii == S) ii = 0, is++;
     };
     const uint4 mq = lds4(q0);
@@ -333,7 +330,7 @@ __global__ void __launch_bounds__((PRO ? 16 : W * TW + XW) * 32, 1) k_round(cons
                         }
                     }
                 }
-                if (lane == 0) { unsigned long long z; asm volatile("mbarrier.arrive.shared.b64 %0, [%1];" : "=l"(z) : "r"(b0 + (S + ci) * 8) : "memory"); }
+                if (lane == 0) gl_bar_arrive(b0 + (S + ci) * 8);
                 if (++ci == S) ci = 0, cs++;
                 const long long cc = ck ? clock64() : 0;
                 if (k + D < NK) issue(k + D);

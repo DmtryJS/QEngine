@@ -44,7 +44,7 @@ inline Cards choose_cards(const std::vector<Gpu>& asked, int present, int slots)
         if (std::any_of(g.begin(), g.end(), [&](const Gpu& y) { return y.dev == x.dev; })) continue;
         if (x.dev < 0 || x.dev >= present) say(x.dev, "there are " + std::to_string(present) + " cards, numbered from 0");
         else if (!x.ok) say(x.dev, "it does not answer or has no free memory");
-        else if (x.arch < 86) say(x.dev, "the engine needs an RTX 30 card or a newer one");
+        else if (x.arch < 75) say(x.dev, "the engine needs an RTX 2000 card or a newer one");
         else g.push_back(x);
     }
     if (g.empty()) { c.use = {asked.empty() ? 0 : asked[0].dev}, c.alone = c.use[0]; return c; }
