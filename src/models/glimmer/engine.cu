@@ -43,7 +43,7 @@ void Engine::Impl::start() {
     gates = ng == 3 && cards[1].whole;
     if (const char* e = getenv("GLIMMER_HALVES")) halves = std::min(atoi(e), HALF_ROWS);
     if (const char* e = getenv("GLIMMER_ROWS")) rows_cols = std::min(atoi(e), ROWS_COLS);
-    was.zero = ng == 1 || (gates && p2p) ? WZ_TOK : 0;       // two cards, three without P2P or with a card 1 that has not all weights: not measured
+    was.zero = (ng == 1 || (gates && p2p)) && GL_SMEM >= GL_SMEM_WZ ? WZ_TOK : 0;   // two cards, three without P2P or with a card 1 that has not all weights: not measured. sm_75: 64 KB is not enough for k_winzero
     if (const char* e = getenv("GLIMMER_ZERO")) {            // rows[,row tiles a piece[,form in hex]]: the last two for measurements
         was.zero = std::clamp(atoi(e), 0, WZ_TOK);
         if (const char* q = strchr(e, ',')) { zero_rt = (atoi(q + 1) & WZ_SPLIT) | std::min(atoi(q + 1) & (WZ_SPLIT - 1), 4); if ((q = strchr(q + 1, ','))) { zero_ga = (int)strtol(q + 1, nullptr, 16); if ((q = strchr(q + 1, ','))) { zero_lo = atoi(q + 1); if ((q = strchr(q + 1, ','))) zero_hi = atoi(q + 1); } } }
@@ -299,7 +299,7 @@ std::vector<Gpu> gpus(const std::vector<int>& asked, int& present) {
         size_t fr = 0, tot = 0;
         if (d >= 0 && d < present && cudaGetDeviceProperties(&pr, d) == cudaSuccess) {
             g.arch = pr.major * 10 + pr.minor, g.sms = pr.multiProcessorCount;
-            g.ok = g.arch < 86 || (cudaSetDevice(d) == cudaSuccess && cudaMemGetInfo(&fr, &tot) == cudaSuccess);
+            g.ok = g.arch < 75 || (cudaSetDevice(d) == cudaSuccess && cudaMemGetInfo(&fr, &tot) == cudaSuccess);
             g.free = (double)fr;
         }
         v.push_back(g);

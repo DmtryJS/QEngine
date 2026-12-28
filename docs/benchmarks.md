@@ -42,6 +42,11 @@ Single-stream decode (one conversation), prefill and quality of every model:
 | Muse Glimmer 1.5 | 2 | 243 / 411 | 7,067 / 5,919 | the same bits as on one card |
 | Muse Glimmer 1.5 | 3 | 339 / 590 | 10,232 / 8,631 | the same bits as on one card |
 
+On the Turing sm_75 fork (2× CMP 50 HX 20 GB, 64 KB shared memory, no P2P): Muse Glimmer 1.5 read 1K / 23K / 72K-token
+prompts at ~2,520 / ~2,230 / ~1,920 tok/s, decoded ~156 tok/s with the DFlash-2 drafter on four 250-token prompts
+(greedy and temperature 1.0, seed 1234), ~59 tok/s without drafts, and `--bits` passed 33/33. With a 127K–254K-token
+history it prefills ~1,310–1,020 tok/s and decodes ~87–66 tok/s. See the [model page](models/muse-glimmer-1.5.md#turing-sm75-2-cmp-50-hx-20-gb-fork).
+
 Measured on one machine (3× RTX 3090, 24 GB, PCIe 4.0 x16, GPU P2P on), the QEngine 1.5.0 release-candidate builds
 with their default settings and the club-3090 benchmark tools (November 19, 2026); Qwen4-35B-A3B: A-KF decode with the 2.4.0 release build and its DFlash2 drafter (December 15, 2026), A-INT6 decode with the 1.7.3 build (December 6, 2026), B decode with the 1.7.2 build (December 5, 2026), A prefill with the 1.7.0 pre-release build (December 4, 2026), A-KF prefill with the 1.7.3 candidate build (December 6, 2026); Flash-Next decode with the 2.4.0 release build, 3 cards (December 15, 2026); DeepSeek-V4.1-Flash with a 2.5.0 pre-release build (December 18, 2026; its KL: a separate quantization harness, not the engine); Inkling-2-Mini with the 1.6.0
 release build (November 26, 2026; its KL: a development build, November 25, 2026); Qwen3.8-Flash-Next on two cards: 2.4.0

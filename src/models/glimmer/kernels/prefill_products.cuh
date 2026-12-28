@@ -12,10 +12,12 @@ template <int MR, int NT, int RW, int TW> struct PfShape {
     static constexpr int WB = ROWS * 32, ST = WB + TOK * 64;                     // a stage: 64 columns
     static constexpr int RB = ROWS * 4 + TOK * 4;                                // a group's scales and sums; ring of 4
     static constexpr int TAIL = 4 * RB + 16 + 16 * 8 + 16;               // + quad of the start value, barriers, unit
-    static constexpr int S = (101376 - TAIL) / ST > 7 ? 7 : (101376 - TAIL) / ST;
+    static constexpr int STATIC = RW * TOK * 4 + 32;                      // the kernel's own shared memory (am[RW][TOK]) and its two words
+    static constexpr int S = (GL_SMEM - TAIL - STATIC) / ST > 7 ? 7 : (GL_SMEM - TAIL - STATIC) / ST;
     static constexpr int SMEM = S * ST + TAIL;
     static constexpr int PART = TH * MR * NT;                                    // uint4 of a partial unit
     static_assert(S >= 4, "at least four stages");
+    static_assert(SMEM + STATIC <= GL_SMEM, "a block must hold the stages and the kernel's own shared memory");
 };
 struct PfPlan { int grid, full, parts, total, rgrp; };                           // units: `full` whole ones, then the rest in `parts` pieces each
 template <int MR, int NT, int RW, int TW, int EPI>
@@ -31,14 +33,11 @@ __global__ void __launch_bounds__(RW * TW * 32, 1) k_prefill(const __grid_consta
     if (tid == 0) {
         *reinterpret_cast<uint4*>(sm + S * P::ST + 4 * P::RB) = make_uint4(MAGIC_BITS, MAGIC_BITS, MAGIC_BITS, MAGIC_BITS);
         for (int i = 0; i < S; i++) {
-            asm volatile("mbarrier.init.shared.b64 [%0], %1;" ::"r"(b0 + i * 8), "r"(TH) : "memory");
-            asm volatile("mbarrier.init.shared.b64 [%0], %1;" ::"r"(b0 + (S + i) * 8), "r"(P::W) : "memory");
+            gl_bar_init(b0 + i * 8, P::W);
+            gl_bar_init(b0 + (S + i) * 8, P::W);
         }
     }
-    auto wait = [&](unsigned bar, unsigned parity) {
-        uint32_t ok;
-        do { asm volatile("{ .reg .pred p; mbarrier.test_wait.parity.shared.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }" : "=r"(ok) : "r"(bar), "r"(parity) : "memory"); } while (!ok);
-    };
+    auto wait = [&](unsigned bar, unsigned parity) { gl_bar_wait(bar, parity); };
     // lane parts of the shared-memory addresses, fixed for the whole kernel
     const unsigned wl = s0 + (rw * MR * 32 + lane) * 16, xl = s0 + P::WB + ((tw * NT * 8 + g) * 4 + t) * 16;
     const unsigned scl = r0 + (rw * MR * 8 + g) * 8, xsl = r0 + P::ROWS * 4 + (tw * NT * 8 + 2 * t) * 4;
@@ -77,7 +76,7 @@ __global__ void __launch_bounds__(RW * TW * 32, 1) k_prefill(const __grid_consta
             for (int i = 0; i < NX; i++) { if (NX * TH == P::TOK * 4 || tid + i * TH < P::TOK * 4) cp16(d + P::WB + (tid + i * TH) * 16, xg[i], xok[i]); xg[i] += 64; }
             if (k == 0) records(gb);
             if ((k & 3) == 3 && k + 1 < NK) records(gb + (k >> 2) + 1);
-            asm volatile("cp.async.mbarrier.arrive.noinc.shared.b64 [%0];" ::"r"(b0 + ii * 8) : "memory");
+            gl_bar_arrive_warp(b0 + ii * 8);
             if (++ii == S) ii = 0, is++;
         };
 #pragma unroll 1
@@ -110,7 +109,7 @@ __global__ void __launch_bounds__(RW * TW * 32, 1) k_prefill(const __grid_consta
                         mma(c[r][n], a[r][1], v.z, v.w);
                     }
                 }
-                if (lane == 0) { unsigned long long z; asm volatile("mbarrier.arrive.shared.b64 %0, [%1];" : "=l"(z) : "r"(b0 + (S + ci) * 8) : "memory"); }
+                gl_bar_arrive_warp(b0 + (S + ci) * 8);
                 if (++ci == S) ci = 0, cs++;
                 if (k + S - 1 < NK) issue(k + S - 1);
             }

@@ -37,12 +37,10 @@ template <int MR, int NT, int RW, int TW> ChunkPlan chunk_plan(int N, int K, int
 DI uint4 ldg4(const char* p) { uint4 r; asm("ld.global.nc.v4.b32 {%0, %1, %2, %3}, [%4];" : "=r"(r.x), "=r"(r.y), "=r"(r.z), "=r"(r.w) : "l"(p)); return r; }
 DI uint2 ldg2(const char* p) { uint2 r; asm("ld.global.nc.v2.b32 {%0, %1}, [%2];" : "=r"(r.x), "=r"(r.y) : "l"(p)); return r; }
 // The ring's barriers and flags. ld.volatile: ptxas takes a plain load out of a waiting loop
-DI void ring_init(unsigned bar) { asm volatile("mbarrier.init.shared.b64 [%0], 256;" ::"r"(bar) : "memory"); }
-DI void ring_sent(unsigned bar) { asm volatile("cp.async.mbarrier.arrive.noinc.shared.b64 [%0];" ::"r"(bar) : "memory"); }
-DI uint32_t ring_come(unsigned bar, unsigned parity) {       // one look: a place's copies are there
-    uint32_t ok;
-    asm volatile("{ .reg .pred p; mbarrier.test_wait.parity.shared.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }" : "=r"(ok) : "r"(bar), "r"(parity) : "memory");
-    return ok;
+DI void ring_init(unsigned bar) { gl_bar_init(bar, 8); }   // 256 threads, one arrival per warp
+DI void ring_sent(unsigned bar) { gl_bar_arrive_warp(bar); }
+DI uint32_t ring_come(unsigned bar, unsigned parity) {      // one look: a place's copies are there
+    return sm75::barrier_ready(bar, parity) ? 1u : 0u;
 }
 DI uint32_t ring_held(unsigned word, unsigned want) {        // one look: is there a warp that has not read the place's last round?
     uint2 z;
@@ -379,6 +377,7 @@ template <int EPI, int K> cudaError_t launch_chunk_of(const ChunkLaunch& a) {
 }
 // For the matrices of the model; false: not a case of this kernel, or one where it does not pay (k_prefill takes any). any: whenever it can
 template <int EPI> bool launch_chunk(const ChunkLaunch& a, cudaError_t& err, bool any = false) {
+    if (ChunkShape<4, 4, 4, 2>::SMEM > GL_SMEM) return false;   // sm_75: two groups of 4 steps need 98 KB of shared memory
     if (a.m.N % ChunkShape<4, 4, 4, 2>::ROWS || a.x.T <= 64 || !(any || chunk_pays(a.x.T))) return false;
     if constexpr (EPI == E_GLU || EPI == E_BF) if (a.m.K == 6656) { err = launch_chunk_of<EPI, 6656>(a); return true; }
     if constexpr (EPI == E_BF) {

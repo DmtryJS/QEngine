@@ -1413,6 +1413,11 @@ The engine takes the cards that make it faster, at most three, from `QE_DEVICES`
 others, or one with so little free memory that the longest conversation would get shorter; the log says which and why. When the start on several cards fails for
 want of memory, it tries once more on one card. The other `GLIMMER_*` names are for tests and measurements.
 
+**Turing sm_75 fork (`2× CMP 50 HX 20 GB`).** The [sm_75 build](models/muse-glimmer-1.5.md#turing-sm75-2-cmp-50-hx-20-gb-fork)
+uses 64 KB shared-memory layouts; set `QE_P2P=0` (the raw peer path on these cards fails its data check, so the cards exchange
+through pinned host RAM). DFlash-2 drafts are on by default (`GLIMMER_DRAFTER=<model folder>-assistant`); `GLIMMER_DRAFTER=off`
+disables them.
+
 ## Converter settings (`tools/qengine_convert.py`)
 
 The converter's options beyond the [guide](convert.md). Flags go to the subcommand (`convert`, `report`, ...).

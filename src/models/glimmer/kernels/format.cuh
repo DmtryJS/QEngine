@@ -6,6 +6,9 @@
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include "../format.h"
+#ifndef GL_ON_HOST
+#include "../../../common/kernels/cuda_compat.cuh"   // Turing (sm_75) fallbacks of the sm_80+ instructions
+#endif
 
 #define DI __device__ __forceinline__
 namespace gl {
@@ -22,18 +25,17 @@ struct Act {                                                 // rows of stride K
 
 DI unsigned sma(const void* p) { return (unsigned)__cvta_generic_to_shared(p); }
 #ifndef GL_ON_HOST                             // tests/cuda_host has these for tests on the CPU
+namespace sm75 = qe::cuda_compat;
 DI uint4 ld_stream(const uint4* p) {          // read once: not kept in L1
     uint4 v;
     asm volatile("ld.global.nc.L1::no_allocate.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p));
     return v;
 }
 DI void mma0(uint32_t (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1, const uint4& m) {   // sums start at m (a register quad: no moves)
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%10,%11,%12,%13};"
-        : "=r"(c[0]), "=r"(c[1]), "=r"(c[2]), "=r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "r"(m.x), "r"(m.y), "r"(m.z), "r"(m.w));
+    sm75::mma_int8_u0<false, false>(c, a, b0, b1, m);
 }
 DI void mma(uint32_t (&c)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
-    asm("mma.sync.aligned.m16n8k32.row.col.s32.s8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-        : "+r"(c[0]), "+r"(c[1]), "+r"(c[2]), "+r"(c[3]) : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+    sm75::mma_int8_u<false, false>(c, a, b0, b1);
 }
 #endif
 DI void frag(uint32_t (&a)[4], uint32_t w0, uint32_t w1) {   // row g: q; row g + 8: 16 (q - 8)
@@ -63,6 +65,7 @@ DI void st_words(void* p, const uint32_t (&v)[4]) {
     const uint32_t c = __shfl_xor_sync(0xffffffffu, b ? p0 : p2, 2), d = __shfl_xor_sync(0xffffffffu, b ? p1 : p3, 2);
     static_cast<uint4*>(p)[j & 3] = b ? make_uint4(c, d, p2, p3) : make_uint4(p0, p1, c, d);
 }
+#ifndef GL_ON_HOST
 // 256 columns of 8 NT INT8 rows into L1, by the 32 lanes of a warp; xr: as the tile products step through them. The assembler drops a load whose result nobody uses: so these are
 // asynchronous copies of 4 bytes to a place in shared memory that nobody reads (junk [32])
 template <int NT> DI void ask_rows(const uint4* const (&xr)[NT], int ahead, void* junk) {
@@ -71,17 +74,21 @@ template <int NT> DI void ask_rows(const uint4* const (&xr)[NT], int ahead, void
 #pragma unroll
     for (int n = 0; n < NT; n++)
 #pragma unroll
-        for (int k = 0; k < 2; k++) asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" ::"r"(d), "l"(reinterpret_cast<const char*>(xr[n] + ahead * 16) + t * 16 + k * 128) : "memory");
+        for (int k = 0; k < 2; k++) sm75::cp4(d, reinterpret_cast<const char*>(xr[n] + ahead * 16) + t * 16 + k * 128);
 }
 // and their sums over these columns: line: those of the group, a float a row. One more trip to L2 in every group else, behind the products, and nobody would have asked for it
 template <int NT> DI void ask_sums(const float* line, void* junk) {
     const int lane = threadIdx.x & 31;
-    if (lane < NT) asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" ::"r"(sma(junk) + lane * 4), "l"(line + lane * 8) : "memory");
+    if (lane < NT) sm75::cp4(sma(junk) + lane * 4, line + lane * 8);
 }
-#ifndef GL_ON_HOST
-DI void cp16(unsigned s, const void* g, bool ok = true) { asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(s), "l"(g), "r"(ok ? 16 : 0) : "memory"); }
-DI void cp_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
-template <int N> DI void cp_wait() { asm volatile("cp.async.wait_group %0;" ::"n"(N) : "memory"); }
+DI void cp16(unsigned s, const void* g, bool ok = true) { sm75::cp16_ok(s, g, ok); }
+DI void cp_commit() { sm75::copy_commit(); }
+template <int N> DI void cp_wait() { sm75::copy_wait<N>(); }
+// the barriers of shared memory (mbarrier on sm_80+, shared atomics on sm_75): cuda_compat.cuh
+DI void gl_bar_init(unsigned at, int count) { sm75::barrier_init(at, (unsigned)count); }
+DI void gl_bar_arrive_warp(unsigned at) { sm75::barrier_arrive_warp(at); }   // all 32 lanes of a warp call it; one arrival per warp
+DI void gl_bar_copies(unsigned at) { sm75::barrier_arrive_after_copy(at); }
+DI void gl_bar_wait(unsigned at, unsigned parity) { while (!sm75::barrier_ready(at, parity)) ; }
 DI uint4 lds4(unsigned s) { uint4 v; asm volatile("ld.shared.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "r"(s) : "memory"); return v; }
 DI uint2 lds2(unsigned s) { uint2 v; asm volatile("ld.shared.v2.u32 {%0,%1}, [%2];" : "=r"(v.x), "=r"(v.y) : "r"(s) : "memory"); return v; }
 #endif

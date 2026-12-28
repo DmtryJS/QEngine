@@ -51,6 +51,7 @@ and a source build targets the GPUs it finds (`-DCMAKE_CUDA_ARCHITECTURES` sets 
 | RTX 5000 | sm_120 | community: 2× 5090 ([club-3090 #1826](https://github.com/noonghunna/club-3090/issues/1826)), 4× 5080 16 GB ([#13](https://github.com/bpx03/QEngine/issues/13)) |
 | RTX 2000 / CMP 50 HX | sm_75 | community fork: 2× CMP 50 HX 20 GB, Mistral 5 Nano 2-card sm_75 build, host-staged exchange (no P2P); ~105 tok/s decode, ~2,240 tok/s prefill on 2×20 GB ([model page](models/mistral-5-nano.md#turing-sm75-2-cmp-50-hx-20-gb-fork)) |
 | RTX 2000 / CMP 50 HX | sm_75 | community fork: 2× CMP 50 HX 20 GB, Qwen4-35B-A3B A-KF sm_75 build (TP2, host-staged exchange, no P2P); ~130–143 tok/s decode at 128K–254K, ~2.7–3.4K tok/s prefill, NIAH 15/15 ([model page](models/qwen4-35b-a3b.md#turing-sm75-2-cmp-50-hx-20-gb-fork)) |
+| RTX 2000 / CMP 50 HX | sm_75 | community fork: 2× CMP 50 HX 20 GB, Muse Glimmer 1.5 sm_75 build (two cards, host-staged exchange, no P2P); ~2.2–2.5K tok/s prefill, ~59/156 tok/s decode without/with DFlash-2 ([model page](models/muse-glimmer-1.5.md#turing-sm75-2-cmp-50-hx-20-gb-fork)) |
 
 The 4000 and 5000 series use the settings tuned for the 3090, so they may have speed left unused. What limits a card
 is its memory; see below.
@@ -79,6 +80,7 @@ How many cards each model runs on:
 | Mistral 5 Nano | 1 × 24 GB plus 64 GB of host RAM or more, Linux only, with the [one-card build](models/mistral-5-nano.md#one-card); 12 and 16 GB cards calculated, never run | part of the experts and the K/V cache in host RAM; the processor computes some of the experts |
 | Mistral 5 Nano | 2 × 20 GB sm_75 (CMP 50 HX), fork-only [sm_75 build](models/mistral-5-nano.md#turing-sm75-2-cmp-50-hx-20-gb-fork) | partial experts in host RAM, K/V in host RAM (`M5_KV=ram`), MTP off (`M5_MTP=0`) |
 | Muse Glimmer 1.5 | 1 × 24 GB, or 2 or 3 from 16 GB; RTX 3000, 4000 and 5000 series (I test on RTX 3090 only) | all in VRAM; the cards share every layer, with or without P2P |
+| Muse Glimmer 1.5 | 2 × 20 GB sm_75 (CMP 50 HX), fork-only [sm_75 build](models/muse-glimmer-1.5.md#turing-sm75-2-cmp-50-hx-20-gb-fork) | 64 KB shared-memory layouts, host-staged exchange (no P2P), `k_chunk` and `k_winzero` off, DFlash-2 drafter on |
 
 **Smaller cards** (Flash-Next; measured on my 3090s with all but 12 GB or 8 GB of each card taken by another process
 before the start, November 3, 2026; defaults otherwise, 16 conversation slots; c=1 / c=4: greedy decode of 400-token

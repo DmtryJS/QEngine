@@ -18,6 +18,7 @@ template <bool GLOB, bool DEC, int GIN, int KEYS> static void launch(cudaStream_
 
 // the window attention of a round of one run by its plan AttP::zero (kernels/attention_zero.cuh)
 template <bool DEC> static void launch_zero(cudaStream_t st, int dev, int sms, const AttP& a) {
+    if (WZ_SMEM > GL_SMEM) throw std::runtime_error("attention: the window kernel of a round needs more shared memory than a block has");
     static bool set[16] = {};
     auto* k = k_winzero<DEC, false>;
     auto ck = [](cudaError_t e) { if (e != cudaSuccess) throw std::runtime_error(std::string("attention: ") + cudaGetErrorString(e)); };

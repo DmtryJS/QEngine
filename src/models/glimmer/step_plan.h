@@ -4,6 +4,7 @@
 //   stretch the stream (unit, group) of a wave in equal parts, one to a block. So a unit may be in pieces on several blocks; or a block has whole rows of the matrix, then nothing is cut
 #pragma once
 #include <cstddef>
+#include "config.h"
 #include "format.h"
 
 namespace gl {
@@ -13,7 +14,7 @@ struct Wave { int tile0, tiles, out; };                      // tiles of 16 rows
 
 constexpr int stream_groups(int rows) { const int n = (rows + 7) / 8; return n <= 4 ? n : n <= 6 ? 6 : 8; }   // of 8 rows: the kernels there are
 // The matrix as a stream of (unit of n tiles, group of 256 columns), for one long-lived block on every SM; every multiplying warp has a tile of the unit
-constexpr int UN_W = 13, UN_L = 3, UN_A = 9, UN_RING = 2048 + 64, UN_SMEM = 101376 - 512;   // warps that multiply, that bring activations; groups of activations at most; bytes of a tile's group: weights, scales
+constexpr int UN_W = 13, UN_L = 3, UN_A = 9, UN_RING = 2048 + 64, UN_SMEM = GL_SMEM - 512;   // warps that multiply, that bring activations; groups of activations at most; bytes of a tile's group: weights, scales
 constexpr int UN_COLS = 96, UN_FIX = 16 + 128 + UN_A * 16 + 256 + UN_COLS + 128;   // flags, a place that nobody reads, barriers, a scale a row, the order of the groups of columns, 32 floats for the row's work
 constexpr int UN_REST = 4, UN_SEND = 3, UN_IDLE = UN_W - UN_REST - UN_SEND;   // of the warps without a tile: one for each part of the columns that come last (late_when); those that send this card's; warps left for tiles
 struct UnitShape {
