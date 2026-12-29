@@ -90,11 +90,20 @@ __global__ void __launch_bounds__(RW * TW * 32, 1) k_prefill(const __grid_consta
 #pragma unroll
                 for (int e = 0; e < 4; e++) { f[r][n][e] = sum_start(ge - gb); c[r][n][e] = 0u; }
         const uint4 mq = lds4(q0);
+        auto st16 = [](unsigned dest, uint4 v) { *reinterpret_cast<uint4*>(__cvta_shared_to_generic((size_t)dest)) = v; };
+        uint4 pfw[NW], pfx[NX];
 #pragma unroll 1
         for (int gr = gb; gr < ge; gr++) {
 #pragma unroll
             for (int h = 0; h < 4; h++) {
                 const int k = (gr - gb) * 4 + h;
+                const bool pf = k + S - 1 < NK;
+                if (pf) {                                // global loads of the stage issued below: their latency hides under the products
+#pragma unroll
+                    for (int i = 0; i < NW; i++) { pfw[i] = wok[i] ? *wg[i] : make_uint4(0, 0, 0, 0); wg[i] += 32; }
+#pragma unroll
+                    for (int i = 0; i < NX; i++) { pfx[i] = xok[i] ? *reinterpret_cast<const uint4*>(xg[i]) : make_uint4(0, 0, 0, 0); xg[i] += 64; }
+                }
                 wait(b0 + ci * 8, cs & 1);
                 const unsigned so = ci * P::ST;
                 uint32_t a[MR][2][4];
@@ -111,7 +120,19 @@ __global__ void __launch_bounds__(RW * TW * 32, 1) k_prefill(const __grid_consta
                 }
                 gl_bar_arrive_warp(b0 + (S + ci) * 8);
                 if (++ci == S) ci = 0, cs++;
-                if (k + S - 1 < NK) issue(k + S - 1);
+                if (pf) {
+                    const int kp = k + S - 1;
+                    if (is) wait(b0 + (S + ii) * 8, (is - 1) & 1);
+                    const unsigned d = s0 + ii * P::ST;
+#pragma unroll
+                    for (int i = 0; i < NW; i++) { if (NW * TH == RW * MR * 32 || tid + i * TH < RW * MR * 32) st16(d + (tid + i * TH) * 16, pfw[i]); }
+#pragma unroll
+                    for (int i = 0; i < NX; i++) { if (NX * TH == P::TOK * 4 || tid + i * TH < P::TOK * 4) st16(d + P::WB + (tid + i * TH) * 16, pfx[i]); }
+                    if (kp == 0) records(gb);
+                    if ((kp & 3) == 3 && kp + 1 < NK) records(gb + (kp >> 2) + 1);
+                    gl_bar_arrive_warp(b0 + ii * 8);
+                    if (++ii == S) ii = 0, is++;
+                }
             }
             const unsigned ro = (gr & 3) * P::RB;
 #pragma unroll
