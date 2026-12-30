@@ -59,33 +59,49 @@ struct ActDn {  // the down projection's input: act = silu(gate) * up * w, one 1
 void prep_tile(ActTile& a, const uint16_t* xh, int m, int tile) {
     const uint16_t* xr[4];
     for (int t = 0; t < 4; t++) xr[t] = tile + t < m ? xh + (size_t)(tile + t) * HID : nullptr;
+    const __m256i absmask = _mm256_set1_epi32(0x7fffffff);
+    const __m256i v127 = _mm256_set1_epi32(127), vn127 = _mm256_set1_epi32(-127);
     for (int gi = 0; gi < GROUPS; gi++) {
-        float amax[4] = {}, sc[4];
+        float sc[4];
         for (int t = 0; t < 4; t++) {
-            if (!xr[t]) continue;
-            const uint16_t* p = xr[t] + gi * 128;
-            for (int k = 0; k < 128; k++) amax[t] = std::fmax(amax[t], std::fabs(f16_to_f32(p[k])));
-        }
-        for (int t = 0; t < 4; t++) {
-            sc[t] = amax[t] > 0.f ? amax[t] / 127.f : 1.f;
+            float amax = 0.f;
+            if (xr[t]) {
+                const uint16_t* p = xr[t] + gi * 128;
+                __m256 vmax = _mm256_setzero_ps();
+                for (int k = 0; k < 128; k += 8) {
+                    const __m256 f = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i*)(p + k)));
+                    vmax = _mm256_max_ps(vmax, _mm256_castsi256_ps(_mm256_and_si256(_mm256_castps_si256(f), absmask)));
+                }
+                __m128 lo = _mm_max_ps(_mm256_castps256_ps128(vmax), _mm256_extractf128_ps(vmax, 1));
+                lo = _mm_max_ps(lo, _mm_movehl_ps(lo, lo));
+                lo = _mm_max_ss(lo, _mm_shuffle_ps(lo, lo, 1));
+                amax = _mm_cvtss_f32(lo);
+            }
+            sc[t] = amax > 0.f ? amax / 127.f : 1.f;
             a.s[gi][t] = sc[t];
         }
         int32_t sum[4] = {};
         for (int c = 2 * gi; c < 2 * gi + 2; c++)
             for (int t = 0; t < 4; t++) {
                 if (!xr[t]) {
-                    for (int b = 0; b < 64; b++) a.q[c][t][b] = 0;
+                    memset(a.q[c][t], 0, 64);
                     continue;
                 }
-                const float inv = 1.f / sc[t];
                 const uint16_t* p = xr[t] + c * 64;
-                for (int b = 0; b < 64; b++) {
-                    int q = (int)std::lrintf(f16_to_f32(p[b]) * inv);
-                    if (q > 127) q = 127;
-                    if (q < -127) q = -127;
-                    a.q[c][t][b] = (int8_t)q;
-                    sum[t] += q;
+                const __m256 vinv = _mm256_set1_ps(1.f / sc[t]);
+                __m256i qsum = _mm256_setzero_si256();
+                for (int b = 0; b < 64; b += 8) {
+                    const __m256 f = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i*)(p + b)));
+                    __m256i q = _mm256_cvtps_epi32(_mm256_mul_ps(f, vinv));
+                    q = _mm256_max_epi32(_mm256_min_epi32(q, v127), vn127);
+                    qsum = _mm256_add_epi32(qsum, q);
+                    const __m128i p16 = _mm_packs_epi32(_mm256_castsi256_si128(q), _mm256_extracti128_si256(q, 1));
+                    _mm_storel_epi64((__m128i*)(&a.q[c][t][b]), _mm_packs_epi16(p16, p16));
                 }
+                __m128i s128 = _mm_add_epi32(_mm256_castsi256_si128(qsum), _mm256_extracti128_si256(qsum, 1));
+                s128 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, _MM_SHUFFLE(1, 0, 3, 2)));
+                s128 = _mm_add_epi32(s128, _mm_shuffle_epi32(s128, _MM_SHUFFLE(2, 3, 0, 1)));
+                sum[t] += _mm_cvtsi128_si32(s128);
             }
         for (int t = 0; t < 4; t++) a.sumq[gi][t] = sum[t];
     }
@@ -262,11 +278,13 @@ struct Sub {
     const Batch* b = nullptr;
     std::vector<const ActTile*> tiles;
     std::atomic<int> done{0};      // workers that finished this submission
+    int active = 0;                // workers taking part: min(T, njobs)
     std::atomic<uint64_t> serial{0};  // changes with every submission (a worker does each serial once)
     bool busy = false;
 };
 struct Pool {
     int T = 0;                  // workers; 0: the caller does everything
+    int spin = 40000;           // spin iterations before sleeping between submissions
     bool ok = false;
     std::vector<std::thread> th;
     std::vector<std::vector<float>> acc[SLOTS];  // [slot][worker][ROWS * HID]
@@ -286,11 +304,12 @@ void worker_body(int tid) {
     Pool& p = *g;
     uint64_t seen = 0;
     uint64_t seen_sl[SLOTS] = {};
+    const int spin_n = p.spin;
     for (;;) {
         uint64_t t = p.tick.load(std::memory_order_acquire);
         if (t == seen) {
             int spins = 0;
-            while (t == seen && spins < 40000) {  // stay hot between the layers of a step
+            while (t == seen && spins < spin_n) {  // stay hot between the layers of a step
                 if (p.stop.load(std::memory_order_relaxed)) return;
                 t = p.tick.load(std::memory_order_acquire);
                 spins++;
@@ -308,6 +327,7 @@ void worker_body(int tid) {
             const uint64_t ser = s.serial.load(std::memory_order_acquire);
             if (!s.busy || ser == seen_sl[sl]) continue;
             seen_sl[sl] = ser;
+            if (tid >= s.active) continue;
             const Batch& b = *s.b;
             std::vector<float>& a = p.acc[sl][tid];
             std::memset(a.data(), 0, (size_t)b.m * HID * 4);
@@ -354,6 +374,7 @@ bool init(int threads) {
     if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) return false;
     auto* p = new Pool();
     p->T = threads;
+    if (const char* sp = std::getenv("FLASH_CPU_LANE_SPIN")) p->spin = std::atoi(sp);
     p->ok = true;
     g = p;
     const int nw = threads > 0 ? threads : 1;
@@ -401,19 +422,24 @@ void add(const Batch& b) {
         release_slot(sl);
         return;
     }
+    const int active = std::min(p->T, b.njobs);
+    s.active = active;
     s.done.store(0, std::memory_order_relaxed);
     static std::atomic<uint64_t> serial_ctr{0};
     s.serial.store(serial_ctr.fetch_add(1) + 1, std::memory_order_release);
     p->tick.fetch_add(1, std::memory_order_release);
     p->cv.notify_all();
-    while (s.done.load(std::memory_order_acquire) < p->T) _mm_pause();
+    while (s.done.load(std::memory_order_acquire) < active) _mm_pause();
     const auto t2 = std::chrono::steady_clock::now();
     {  // every worker stored its part (all workers walk the slots in order)
-        const size_t n = (size_t)m * HID;
-        for (int w = 0; w < p->T; w++) {
-            const float* a = p->acc[sl][w].data();
-            for (size_t i = 0; i < n; i++) b.out[i] += a[i];
+        const size_t n = (size_t)m * HID, n8 = n & ~(size_t)7;
+        for (size_t i = 0; i < n8; i += 8) {
+            __m256 v = _mm256_loadu_ps(b.out + i);
+            for (int w = 0; w < active; w++) v = _mm256_add_ps(v, _mm256_loadu_ps(p->acc[sl][w].data() + i));
+            _mm256_storeu_ps(b.out + i, v);
         }
+        for (size_t i = n8; i < n; i++)
+            for (int w = 0; w < active; w++) b.out[i] += p->acc[sl][w][i];
         release_slot(sl);
     }
     if (timing) {

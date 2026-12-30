@@ -1814,9 +1814,15 @@ void Worker::moe(Layer& L, int m) {
         KCHK("k_add_lane");
         if (lane_time) {
             static thread_local double acc = 0; static thread_local int n = 0; static thread_local double accj = 0;
-            acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_a).count();
+            static thread_local auto t_prev = std::chrono::steady_clock::now();
+            const auto t_now = std::chrono::steady_clock::now();
+            acc += std::chrono::duration<double, std::milli>(t_now - t_a).count();
             accj += lane_t_routing;
-            if (++n == 48) { fprintf(stderr, "[cpu-lane-time] GPU%d: step: routing+build %.1f ms, host add %.1f ms, jobs(last) %d\n", dev_, accj, acc, (int)lane_jobs_.size()); acc = 0; accj = 0; n = 0; }
+            if (++n == 48) {
+                fprintf(stderr, "[cpu-lane-time] GPU%d: 48 calls wall %.1f ms: routing+build %.1f ms, host add %.1f ms, jobs(last) %d\n",
+                        dev_, std::chrono::duration<double, std::milli>(t_now - t_prev).count(), accj, acc, (int)lane_jobs_.size());
+                acc = 0; accj = 0; n = 0; lane_t_routing = 0; t_prev = t_now;
+            }
         }
     }
 }

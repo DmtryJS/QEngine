@@ -76,7 +76,17 @@ void Worker::lane_jobs(Layer& L, int m) {
         }
         lane_jobs_[j].w[t - tile] = w;
     };
-    int d_nl = 0, d_dev = 0, d_res = 0, d_mis = 0;
+    int d_nl = 0, d_dev = 0, d_res = 0, d_mis = 0, d_sh = 0;
+    // [cpu-lane] FLASH_CPU_LANE_SHARE (0..100): percent of the cold misses computed on the host, the rest sent to the GPU
+    // list (the kernels read the host group over PCIe) — the PCIe/CPU split of the plan. Deterministic per (ci, tile).
+    static const int cpu_share = std::clamp(env_int("FLASH_CPU_LANE_SHARE", 100), 0, 100);
+    auto on_cpu = [&](int ci, int tile) {
+        if (cpu_share >= 100) return true;
+        if (cpu_share <= 0) return false;
+        unsigned h = (unsigned)ci * 2654435761u ^ (unsigned)tile * 40503u;
+        h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+        return (int)(h % 100u) < cpu_share;
+    };
     for (int t = 0; t < m; t++) {
         for (int k = 0; k < TOPK; k++) {
             const int e = lane_gsel_h_[t * TOPK + k];
@@ -88,7 +98,13 @@ void Worker::lane_jobs(Layer& L, int m) {
                 if (lg < L.ndev) { d_dev++; gpu_add(lg, t, w); continue; }
                 const int ci = lg - L.ndev;
                 if (ci < 0 || ci >= L.ncold) { d_nl++; continue; }
-                if (ec_tab_h_[L.coff + ci] & 1) { d_mis++; cpu_add(ci, t, w); }  // cache miss: the host computes it
+                if (ec_tab_h_[L.coff + ci] & 1) {  // cache miss: split between the host lane and the GPU's PCIe read
+                    d_mis++;
+                    if (ec_touch_h_) ec_touch_h_[L.coff + ci] = 1;  // [cpu-lane] let ec_collect see the miss: admissions stay on
+                    const bool hc = on_cpu(ci, (t / 4) * 4);
+                    if (!hc) d_sh++;
+                    if (hc) cpu_add(ci, t, w); else gpu_add(lg, t, w);
+                }
                 else { d_res++; gpu_add(lg, t, w); }                              // resident slot
             }
         }
@@ -99,8 +115,8 @@ void Worker::lane_jobs(Layer& L, int m) {
     }
     static int dbg_n = 0;
     if (env_int("FLASH_LANE_DBG", 0) && dbg_n++ < 12)
-        fprintf(stderr, "[cpu-lane] GPU%d: layer %d m=%d lg: notlocal %d dev %d cold-res %d cold-miss %d; jobs gpu %d host %d (ndev %d ncold %d)\n",
-                dev_, (int)(&L - L_.data()), m, d_nl, d_dev, d_res, d_mis, (int)lane_jobs_d_.size(), (int)lane_jobs_.size(), L.ndev, L.ncold);
+        fprintf(stderr, "[cpu-lane] GPU%d: layer %d m=%d lg: notlocal %d dev %d cold-res %d cold-miss %d (gpu %d); jobs gpu %d host %d (ndev %d ncold %d)\n",
+                dev_, (int)(&L - L_.data()), m, d_nl, d_dev, d_res, d_mis, d_sh, (int)lane_jobs_d_.size(), (int)lane_jobs_.size(), L.ndev, L.ncold);
     const int nj = (int)lane_jobs_d_.size();
     CHECK(nj <= maxjob_, "flash lane: %d GPU jobs over %d", nj, maxjob_);
     if (nj > 0) {
