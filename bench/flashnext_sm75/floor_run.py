@@ -21,9 +21,11 @@ GEN = int(os.environ.get("GEN", "256"))
 K = int(os.environ.get("K", "3"))
 CTX = int(os.environ.get("CTX", "1024"))
 WHICH = os.environ.get("PROMPTS", "std,rep").split(",")
-BASE_ENV = {"FLASH_EC_PRIOR": OUT + "/expert_prior_new.bin", "FLASH_COLD": OUT + "/cold_new.json"}
+BASE_ENV = {"FLASH_EC_PRIOR": OUT + "/expert_prior_new.bin"}
+COLD = os.environ.get("COLD", OUT + "/cold_new.json")
 if os.environ.get("NO_PRIOR"):
     BASE_ENV = {}
+    COLD = "none"  # the CLI takes the cold list only as --cold (flash_run ignores FLASH_COLD; the server/lib does not)
 if os.environ.get("NO_LOOKUP"):
     BASE_ENV = dict(BASE_ENV, FLASH_LOOKUP="0")
 
@@ -64,8 +66,10 @@ for name in WHICH:
     env = dict(os.environ, TMPDIR="/models/qengine/tmp", FLASH_EC_STEPS=steps_f)
     env.update(BASE_ENV)
     t0 = time.time()
-    p = subprocess.run([RUN, "--model", MODEL, "--ids", "@" + idf, "--gen", str(GEN), "--dev", "0,1", "--k", str(K)],
-                       env=env, capture_output=True, text=True)
+    args = [RUN, "--model", MODEL, "--ids", "@" + idf, "--gen", str(GEN), "--dev", "0,1", "--k", str(K)]
+    if COLD != "none" and os.path.exists(COLD):
+        args += ["--cold", COLD]
+    p = subprocess.run(args, env=env, capture_output=True, text=True)
     wall = time.time() - t0
     rec = {"prompt": name, "rc": p.returncode, "wall_s": round(wall, 1), "prompt_tokens": len(ids)}
     if p.returncode != 0:

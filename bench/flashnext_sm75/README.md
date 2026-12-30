@@ -82,7 +82,7 @@ python3 make_stats_prompts.py                       # writes prompts.ids (fixed 
 FLASH_STATS=stats.bin flash_run --model <dir> --ids @first.ids --ids-file prompts.ids --gen 200 --dev 0,1 --k 0
 python3 tools/flash_expert_prior.py stats.bin expert_prior_new.bin
 python3 tools/flash_cold_experts.py  stats.bin 0.0390625 > cold_new.json
-FLASH_EC_PRIOR=expert_prior_new.bin FLASH_COLD=cold_new.json flash_run ...
+FLASH_EC_PRIOR=expert_prior_new.bin flash_run ... --cold cold_new.json    # CLI: --cold, NOT FLASH_COLD
 ```
 5 601 tokens, 894 of 24 576 (layer, expert) never routed; top-200 overlap with the shipped prior 145/200.
 Both inputs are kept in `results/` (`stats.bin` 100 KB from `make_stats_prompts.py`, `expert_prior_new.bin` 96 KB,
@@ -142,8 +142,12 @@ FLASH_MOE_X8=1 python3 kl_prefill.py --model <dir> --ref <bf16-logits-rev-5294aa
     --flash-run <build>/flash_run --cases en_prose_129,rust_code_257,python_code_513,sql_code_1025 --last 96
 ```
 
-`floor_run.py` reads the same `FLASH_EC_PRIOR`/`FLASH_COLD` (`results/expert_prior_new.bin`,
-`results/cold_new.json`) and writes `floor_result.json` + `floor_steps_<prompt>.txt` next to them.
+The 30.12 numbers (§4 prior table, §6) were measured before this was noticed: the CLI had ignored `FLASH_COLD`,
+so they ran with the new prior and the **shipped** `cold_experts.json` (bench_prior.log has prior+cold and
+bench_prior2.log prior-only — both 1 612 misses / 35.3 %, identical). `floor_run.py` now passes `--cold`.
+
+`floor_run.py` uses the same prior/cold (`results/expert_prior_new.bin`, `results/cold_new.json`) — the
+prior via `FLASH_EC_PRIOR`, the cold list via `--cold` (the CLI ignores `FLASH_COLD`; the server/lib reads it) — and writes `floor_result.json` + `floor_steps_<prompt>.txt` next to them.
 Raw data of this section is in `results/`: `floor_{std,rep}_{gen64_nolookup,gen256_lookup}.json`,
 `floor_steps_{std,rep}_gen64_nolookup.txt`, `kl_x8_{off,on}_last{96,256}.json`.
 `FLASH_MOE_X8` itself is a diagnostics flag in the engine (`src/models/qfn/kernels/moe.cuh`
