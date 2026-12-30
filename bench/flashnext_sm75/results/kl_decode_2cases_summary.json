@@ -1,0 +1,10 @@
+{
+ "macro_case_mean_kl": 0.0870183138767573,
+ "top1_agreement": 0.8989637305699482,
+ "wikitext2_kl": null,
+ "positions": 386,
+ "cases": [
+  "en_prose_129",
+  "rust_code_257"
+ ]
+}

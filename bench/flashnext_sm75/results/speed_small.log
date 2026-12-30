@@ -1,0 +1,2 @@
+{"cmd": "speed", "ctx": 1024, "ctx_tokens": 1073, "depth": 0.5, "k": 3, "code": null, "wall_s": 130.6, "prompt_tokens": 1073, "prefill_s": 1.915, "prefill_tok_s": 560.3, "decode_step_ms": 83.31, "decode_tok_s": 12.0}
+{"cmd": "speed", "ctx": 8192, "ctx_tokens": 8240, "depth": 0.5, "k": 3, "code": null, "wall_s": 156.0, "prompt_tokens": 8240, "prefill_s": 4.916, "prefill_tok_s": 1676.2, "decode_step_ms": 59.19, "decode_tok_s": 16.9}

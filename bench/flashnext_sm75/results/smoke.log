@@ -1,0 +1,31 @@
+== en: prompt 23 tokens, rc=0
+Sunlight reaches Earth's atmosphere and scatters in all directions, but shorter blue wavelengths are scattered more strongly than other colors due to Rayleigh scattering. This phenomenon causes the blue light to spread across the sky, making it appear blue to our eyes when we look away from the sun. Consequently, the sky looks blue during the day because this scattered blue light dominates the light reaching our eyes from all directions.<|im_end|>
+<|endoftext|><|im_start|>user
+<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+
+
+== ru: prompt 33 tokens, rc=0
+**Причина:**
+Морозный туман возникает из-за резкого перепада температур. Когда теплые выхлопные газы или пар от тормозных колодок поезда попадают в холодный воздух, влага мгновенно конденсируется в мельчайшие кристаллики льда, образуя густой туман.
+
+**Опасность:**
+1. **Снижение видимости:** Машинисты и диспетчер
+== code: prompt 36 tokens, rc=0
+```python
+def is_prime(n):
+    if n < 2:
+        return False
+    if n == 2:
+        return True
+    if n % 2 == 0:
+        return False
+    for i in range(3, int(n**0.5) + 1, 2):
+        if n % i == 0:
+            return False
+    return True
+```<|im_end|>
+<|endoftext|><|im_start|><|im_start|><|im_end|>
