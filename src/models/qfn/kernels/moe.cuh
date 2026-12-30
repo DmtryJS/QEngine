@@ -764,3 +764,35 @@ __global__ void __launch_bounds__(256) k_moe_dn_g(const MoeJob* __restrict__ job
     }
 }
 
+
+// [x8-emul] FLASH_MOE_X8=1 (diagnostics only): emulate the int8 activation quantisation of the CPU host lane
+// (cpulane_spike's i8x kernel: per 128-k group, symmetric, scale = amax / 127) in the decode MoE path -- the input of
+// gate/up (xh_) and of down (acth_), each row-group quantised to the int8 grid and dequantised back to fp16. The
+// router and the shared expert are untouched (as in the hybrid), so the KL delta isolates the activation error.
+__device__ __forceinline__ void qdq128_row(__half* p, int t, float* sm) {
+    const float v = __half2float(p[t]);
+    sm[t] = fabsf(v);
+    __syncthreads();
+    for (int o = 64; o; o >>= 1) {
+        if (t < o) sm[t] = fmaxf(sm[t], sm[t + o]);
+        __syncthreads();
+    }
+    const float amax = sm[0];
+    __syncthreads();
+    if (amax > 0.f) {
+        const float s = amax / 127.f;
+        float q = rintf(v / s);
+        q = fminf(127.f, fmaxf(-127.f, q));
+        p[t] = __float2half(q * s);
+    }
+}
+__global__ void k_qdq_x8_xh(__half* __restrict__ x, int rowlen) {  // grid (m, rowlen / 128), 128 threads
+    __shared__ float sm[128];
+    qdq128_row(x + (size_t)blockIdx.x * rowlen + (size_t)blockIdx.y * 128, threadIdx.x, sm);
+}
+__global__ void k_qdq_x8_acth(const int* __restrict__ njobs, __half* __restrict__ acth, int m) {  // grid (blocks), 128 threads
+    __shared__ float sm[128];
+    const int nj = *njobs;
+    for (int job = blockIdx.x; job < nj; job += gridDim.x)
+        for (int t = 0; t < m; t++) qdq128_row(acth + ((size_t)job * MAXM + t) * GRP, threadIdx.x, sm);
+}

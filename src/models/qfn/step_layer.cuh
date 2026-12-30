@@ -1761,10 +1761,22 @@ void Worker::moe(Layer& L, int m) {
     if (L.wf == 4) { moe_wf.template operator()<4>(); return; }
     if (L.wf == 5) { moe_wf.template operator()<5>(); return; }
 #endif
+    // [x8-emul] FLASH_MOE_X8=1 (diagnostics): int8-grid activation quantisation of the decode MoE inputs (see moe.cuh)
+    static const bool x8_emul = env_int("FLASH_MOE_X8", 0) != 0;
+    if (x8_emul) {
+        k_qdq_x8_xh<<<dim3(m, H / 128), 128, 0, st_>>>(xh_, H);
+        KCHK("k_qdq_x8_xh");
+    }
+    auto qdq_acth = [&]() {
+        if (!x8_emul) return;
+        k_qdq_x8_acth<<<std::min(maxj, 1024), 128, 0, st_>>>(njobs_, acth_, m);
+        KCHK("k_qdq_x8_acth");
+    };
     if (grouped) {
         static const int gy = env_int("FLASH_MOE_GY", 320);  // job blocks (loop past it)
         k_moe_gu_g<<<dim3(2 * GRP / 16, std::min(maxj, gy > 0 ? gy : maxj)), 128, 0, st_>>>(jobs_, njobs_, jrow_, jw_, xh_, acth_);
         KCHK("k_moe_gu_g");
+        qdq_acth();
         if (dn_fx_) k_moe_dn_g<true><<<H / 16, 256, 0, st_>>>(jobs_, njobs_, jrow_, acth_, part_, m);
         else k_moe_dn_g<false><<<H / 16, 256, 0, st_>>>(jobs_, njobs_, jrow_, acth_, part_, m);
         KCHK("k_moe_dn_g");
@@ -1772,6 +1784,7 @@ void Worker::moe(Layer& L, int m) {
     }
     NT_LAUNCH(m, k_moe_gu, dim3(2 * GRP / 16, maxj), 128, jobs_, njobs_, jw_, xh_, acth_, m);
     KCHK("k_moe_gu");
+    qdq_acth();
     if (dn_fx_) {  // full batch invariance (FLASH_ATTN_CHUNK=1): fixed-point sums
         const int nt = (m + 7) / 8;
         if (nt == 1) k_moe_dn<1, true><<<H / 16, 256, 0, st_>>>(jobs_, njobs_, acth_, part_, m);
