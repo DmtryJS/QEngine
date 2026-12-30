@@ -78,12 +78,15 @@ Server (1 seat): 300 tokens — EN/code 70/53 tok/s, RU 17 tok/s; MTP acceptance
 Expert prior/cold list rebuilt from our own traffic (`FLASH_STATS` over 26 RU/EN/code prompts, 4 906 decode tokens):
 
 ```bash
+python3 make_stats_prompts.py                       # writes prompts.ids (fixed 26-prompt set)
 FLASH_STATS=stats.bin flash_run --model <dir> --ids @first.ids --ids-file prompts.ids --gen 200 --dev 0,1 --k 0
 python3 tools/flash_expert_prior.py stats.bin expert_prior_new.bin
 python3 tools/flash_cold_experts.py  stats.bin 0.0390625 > cold_new.json
 FLASH_EC_PRIOR=expert_prior_new.bin FLASH_COLD=cold_new.json flash_run ...
 ```
 5 601 tokens, 894 of 24 576 (layer, expert) never routed; top-200 overlap with the shipped prior 145/200.
+Both inputs are kept in `results/` (`stats.bin` 100 KB from `make_stats_prompts.py`, `expert_prior_new.bin` 96 KB,
+`cold_new.json`), so the +20–64 % numbers can be rebuilt and re-measured without the server.
 
 ## 5. Why decode is where it is
 
@@ -95,3 +98,54 @@ prior) is PCIe-bound. Upstream 2-card (all in VRAM) is 222 tok/s.
 CPU ceiling for a hypothetical host-compute lane (measured on this box, 32 GiB pool, 2.46 MB random blocks):
 55.5 GB/s streaming, 55.1 GB/s with INT4×INT8 dot (`maddubs`); 47.4 / 55.0 / 55.0 / 54.2 GB/s at 6 / 12 / 16 / 24
 threads → a hybrid lane would need ~19 ms/step of CPU time for the current 1.03 GB/step of misses.
+
+## 6. GPU floor of a decode step and the int8-activation KL gate (30.12, session 3)
+
+`floor_run.py` drives `flash_run` with `FLASH_EC_STEPS=<file>` (main.cpp: one line per decode step,
+`<misses all cards> <gpu_ms rank 0>`, the event around the spec graph includes the ec_tick H2D copies) and
+fits `gpu_ms = a + b*misses` → the intercept `a` is the GPU floor at ~0 misses.
+
+| run (`prior_new`, k=3) | steps | misses/step | b, ms/miss | a (floor), ms | r² |
+|---|---:|---:|---:|---:|---:|
+| std 1K, GEN=64, `FLASH_LOOKUP=0` | 23 | 763–3 066 | 0.0360 | **12.55** | 0.999 |
+| std 1K, GEN=256 (lookup on, 5.4 tok/step) | 47 | 761–8 098 | 0.0371 | 9.42 | 0.997 |
+| repeating prompt, GEN=256 | 25 | 2 813–8 812 | 0.0401 | −2.0 | 0.993 |
+
+`b = 0.036 ms` per (both-card) miss = 0.072 ms/card = 7.0 GB/s per card, 14.1 GB/s aggregate. Residuals
+≤0.6 ms per bin. A repeating prompt does **not** warm the cache (a miss is counted per request, not per
+distinct group), so the floor comes from the fit, not from a zero-miss run. `FLASH_LOOKUP` steps raise the
+rows per step and with them the misses (5.4 tok/step → 111 ms median vs 62 ms).
+**Floor 12.5 ms ≤ 15–20 ms → the i8x host lane is worth it; i16 would add 10–15 ms per step for nothing.**
+
+int8-activation KL gate: `FLASH_MOE_X8=1` (diagnostic, default off; `k_qdq_x8_xh` / `k_qdq_x8_acth` in
+`src/models/qfn/kernels/moe.cuh`, hook in `Worker::moe()`) quantises the decode-MoE inputs `xh_` (gate/up)
+and `acth_` (down) to the spike's i8x grid (per 128-group, symmetric, s = amax/127); router and shared
+expert untouched — an upper bound, since only the host-backed share (~60 % of groups) would be int8.
+
+| positions | off (KL / top-1) | `FLASH_MOE_X8=1` | Δ |
+|---|---:|---:|---:|
+| 384 (`kl_prefill.py --last 96`) | 0.05984 / 0.9141 | 0.06116 / 0.9193 | +0.0013 / +0.5 pp |
+| 897 (`--last 256`) | 0.07996 / 0.9208 | 0.07897 / 0.9208 | −0.0010 / 0 |
+
+Sign flips per case → noise (the off run reproduces the published 0.0598 / 0.9141 bit for bit).
+**Decision: i8x** (24.0 ms / 42.7 GB/s; ≈19 ms for 1 612 misses) for the host lane;
+`step ≈ max(12.5 + share*58, (1-share)*19) + syncs`, `share = L/(L+R) ≈ 0.08–0.12` → 25–35 ms → 83–116 tok/s.
+
+### Reproduce
+
+```bash
+# 1) GPU floor (per-step misses / gpu_ms from FLASH_EC_STEPS; fit a + b*misses)
+PROMPTS=std GEN=64 K=3 NO_LOOKUP=1 python3 floor_run.py      # a = 12.55 ms, b = 0.0360, r² 0.999
+PROMPTS=std GEN=256 K=3            python3 floor_run.py      # lookup steps: a = 9.42, b = 0.0371
+# 2) int8-activation KL gate: the same binary, flag off/on, --last 96 and --last 256
+FLASH_MOE_X8=1 python3 kl_prefill.py --model <dir> --ref <bf16-logits-rev-5294aa9a> --work w_x8 \
+    --flash-run <build>/flash_run --cases en_prose_129,rust_code_257,python_code_513,sql_code_1025 --last 96
+```
+
+`floor_run.py` reads the same `FLASH_EC_PRIOR`/`FLASH_COLD` (`results/expert_prior_new.bin`,
+`results/cold_new.json`) and writes `floor_result.json` + `floor_steps_<prompt>.txt` next to them.
+Raw data of this section is in `results/`: `floor_{std,rep}_{gen64_nolookup,gen256_lookup}.json`,
+`floor_steps_{std,rep}_gen64_nolookup.txt`, `kl_x8_{off,on}_last{96,256}.json`.
+`FLASH_MOE_X8` itself is a diagnostics flag in the engine (`src/models/qfn/kernels/moe.cuh`
+`k_qdq_x8_xh` / `k_qdq_x8_acth`, hook in `Worker::moe()`): default off, the router and the shared expert
+are untouched, so the delta isolates the int8 activation error only.
