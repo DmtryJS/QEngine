@@ -22,6 +22,8 @@ ap.add_argument("--devices", default="0,1")
 ap.add_argument("--cases", default="", help="comma-separated case ids")
 ap.add_argument("--last", type=int, default=512, help="positions scored per case (the rest is prefilled)")
 ap.add_argument("--keep", action="store_true")
+ap.add_argument("--cold", default=os.environ.get("FLASH_COLD", ""),
+                help="cold_experts.json for the CLI (flash_run ignores FLASH_COLD)")
 a = ap.parse_args()
 
 os.makedirs(a.work, exist_ok=True)
@@ -82,7 +84,10 @@ with open(tf, "w") as f:
         f.write(f"{scored[c['id']]}:" + ",".join(map(str, c["token_ids"])) + "\n")
 out = os.path.join(a.work, "engine.f32")
 env = dict(os.environ, CUDA_VISIBLE_DEVICES=a.devices, FLASH_TF=tf, FLASH_TF_OUT=out, FLASH_TF_ROW0="1")
-r = subprocess.run([a.flash_run, "--model", a.model, "--ids", "1,2", "--gen", "1", "--k", "3", "--dev", a.devices], env=env)
+cmd = [a.flash_run, "--model", a.model, "--ids", "1,2", "--gen", "1", "--k", "3", "--dev", a.devices]
+if a.cold:
+    cmd += ["--cold", a.cold]
+r = subprocess.run(cmd, env=env)
 assert r.returncode == 0, r.returncode
 
 x = np.memmap(out, dtype="<f4", mode="r")

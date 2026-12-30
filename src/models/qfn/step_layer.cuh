@@ -710,10 +710,17 @@ void Worker::qsa(Layer& L, int li, int pos, int m) {
                         L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
                 else if (ist && (pf_ ? itc : idx_tc_dec()))  // (and more than 8 decode rows under FLASH_IDX_TC_DEC)
                     k_idx_score_mma<<<dim3((lbmax + IT_BLK - 1) / IT_BLK, (mr + IT_ROWS - 1) / IT_ROWS), 256, IT_SMEM, st_>>>(L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
-                else if (ist && mr > 8 && IS_SMEM <= (size_t)qe_shared_memory_limit())  // rows x blocks tiles: keys read once per 16 rows
-                    k_idx_score_t<<<dim3((lbmax + IS_BLK - 1) / IS_BLK, (mr + IS_ROWS - 1) / IS_ROWS), 256, IS_SMEM, st_>>>(L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
-                else if (ist && mr >= 2 && idx_tile_dec() && IS_SMEM <= (size_t)qe_shared_memory_limit())  // [e-idxtile] decode rows: tiles of 4 / 8 rows, keys read once
-                    (mr <= 4 ? k_idx_score_t<4> : k_idx_score_t<8>)<<<dim3((lbmax + IS_BLK - 1) / IS_BLK, 1), 256, IS_SMEM, st_>>>(L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
+                else if (ist && mr > 8 && idx_tile_smem(16) <= (size_t)qe_shared_memory_limit())  // rows x blocks tiles: keys read once per 16 rows
+                    k_idx_score_t<<<dim3((lbmax + IS_BLK - 1) / IS_BLK, (mr + IS_ROWS - 1) / IS_ROWS), 256, idx_tile_smem(16), st_>>>(L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
+                else if (ist && mr > 8 && idx_tile_smem(8) <= (size_t)qe_shared_memory_limit())  // sm_75: R=16 does not fit, R=8 does
+                    k_idx_score_t<8><<<dim3((lbmax + IS_BLK - 1) / IS_BLK, (mr + 7) / 8), 256, idx_tile_smem(8), st_>>>(L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
+                else if (ist && mr >= 2 && idx_tile_dec() &&
+                         (mr <= 4 ? idx_tile_smem(4) : idx_tile_smem(8)) <= (size_t)qe_shared_memory_limit()) {  // [e-idxtile] decode rows: tiles of 4 / 8 rows, keys read once
+                    if (mr <= 4)
+                        k_idx_score_t<4><<<dim3((lbmax + IS_BLK - 1) / IS_BLK, 1), 256, idx_tile_smem(4), st_>>>(L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
+                    else
+                        k_idx_score_t<8><<<dim3((lbmax + IS_BLK - 1) / IS_BLK, 1), 256, idx_tile_smem(8), st_>>>(L.ikb, iq, pp, p_, lbmax, mr, iscore_, rbcur_);
+                }
                 else
                 k_idx_score<<<dim3((lbmax + 255) / 256, mr), 256, 0, st_>>>(L.ikb, iq, pp, p_, lbmax, iscore_, nullptr, rbcur_);
                 KCHK("k_idx_score");
@@ -1673,9 +1680,16 @@ void Worker::moe(Layer& L, int m) {
     static const int rv = env_int("FLASH_ROUTE", 0);  // 0: v5 if m <= 8, else v4 / route2
     // [cpu-lane] FLASH_CPU_LANE=1: the host computes the expert-cache misses (cpu_lane.h); the layer's routing comes
     // back to the host, so the step must be eager (FLASH_GRAPH=0). Inside a capture the lane stays off.
+#ifdef QE_Q35
+    static const bool lane_env = false;  // the host lane's dimensions/records are the Flash-Next ones only
+#else
     static const bool lane_env = env_int("FLASH_CPU_LANE", 0) != 0;
+#endif
     if (lane_env && cpu_lane_ == 0) lane_init();
-    bool lane = lane_env && cpu_lane_ > 0 && !pf_;
+    // Fail closed on layouts whose cold groups are not contiguous pinned host records (view/PP, disk tier):
+    // cpu_lane.h Job points at L.hgroups_h + ci * GRP_BYTES and the routing split reads ec_tab_h_.
+    bool lane = lane_env && cpu_lane_ > 0 && !pf_ && !dt_ && ec_tab_h_ != nullptr &&
+                (L.ncold == 0 || L.hgroups_h != nullptr);
     if (lane) {
         cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
         CUDA_CHECK(cudaStreamIsCapturing(st_, &cs));

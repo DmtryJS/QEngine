@@ -2449,6 +2449,10 @@ private:
     bf16* h4host_ = nullptr;
 public:
     void free_head_host() { if (h4host_) { cudaFreeHost(h4host_); h4host_ = nullptr; } }  // [q35-rev-m4] (qe_destroy)
+    void free_lane_host() {  // [cpu-lane] release the worker's reference to the shared pool and its mapped buffer
+        if (cpu_lane_ > 0) { qfl::lane::shutdown(); cpu_lane_ = -2; }
+        if (lane_out_h_) { cudaFreeHost(lane_out_h_); lane_out_h_ = nullptr; lane_out_d_ = nullptr; }
+    }
 private:
     H4Ws h4ws_{};
     int h4r_ = 0;

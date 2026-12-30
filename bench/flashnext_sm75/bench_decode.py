@@ -21,9 +21,12 @@ open(idf, "w").write(",".join(map(str, ids)))
 CONFIGS = json.loads(os.environ.get("CONFIGS", "[{}]"))
 rows = []
 for cfg in CONFIGS:
-    extra_args = cfg.get("args", [])
+    extra_args = list(cfg.get("args", []))
     kk = cfg.get("k", K)
-    env_over = cfg.get("env", {})
+    env_over = dict(cfg.get("env", {}))
+    # flash_run CLI reads the cold list only as --cold (FLASH_COLD is the server/library env name)
+    if env_over.get("FLASH_COLD") and "--cold" not in extra_args:
+        extra_args += ["--cold", env_over["FLASH_COLD"]]
     env = dict(os.environ, TMPDIR="/models/qengine/tmp")
     env.update(env_over)
     t0 = time.time()
@@ -31,7 +34,7 @@ for cfg in CONFIGS:
                        env=env, capture_output=True, text=True)
     wall = time.time() - t0
     out = p.stdout
-    rec = {"cfg": cfg, "rc": p.returncode, "wall_s": round(wall, 1)}
+    rec = {"cfg": cfg, "args": extra_args, "rc": p.returncode, "wall_s": round(wall, 1)}
     if p.returncode != 0:
         rec["err"] = (p.stderr or out)[-400:]
     for name, pat in [

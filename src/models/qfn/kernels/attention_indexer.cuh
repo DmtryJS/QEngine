@@ -38,7 +38,8 @@ __global__ void k_idx_score(const bf16* __restrict__ ikb, const float* __restric
 // shared memory once (keys read once per 16 rows instead of once per row). grid (ceil(lbmax / 64), ceil(m / 16)),
 // 256 threads, dynamic smem IS_SMEM. Same arithmetic per score as k_idx_score (fp32, heads summed in order).
 constexpr int IS_ROWS = 16, IS_BLK = 64;
-constexpr size_t IS_SMEM = (size_t)(IS_ROWS * IDX_NH * IDX_HD + IDX_HD * (IS_BLK + 1)) * 4;
+constexpr size_t idx_tile_smem(int R) { return (size_t)(R * IDX_NH * IDX_HD + IDX_HD * (IS_BLK + 1)) * 4; }
+constexpr size_t IS_SMEM = idx_tile_smem(IS_ROWS);
 // [e-idxtile] R rows per tile (16, or 8 / 4 for decode rows: 256 / R threads per row, IS_BLK * R / 256 blocks each);
 // every R gives each score the same chain (k ascending, fp32 FMA per head, heads summed in order)
 template <int R = IS_ROWS>

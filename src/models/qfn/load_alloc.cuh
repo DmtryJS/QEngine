@@ -810,11 +810,14 @@ void Worker::alloc_state() {
     CUDA_CHECK(cudaFuncSetAttribute(k_qsa_dec<true>, cudaFuncAttributePreferredSharedMemoryCarveout, (int)cudaSharedmemCarveoutMaxShared));
     CUDA_CHECK(cudaFuncSetAttribute(k_qsa_dec<true, 0, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)QD_SMEM1));
     CUDA_CHECK(cudaFuncSetAttribute(k_qsa_dec<true, 0, true>, cudaFuncAttributePreferredSharedMemoryCarveout, (int)cudaSharedmemCarveoutMaxShared));
-    if (IS_SMEM <= (size_t)smlim_) {
-        CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)IS_SMEM));
-        CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)IS_SMEM));  // [e-idxtile]
-        CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)IS_SMEM));
-    }
+    // [e-idxtile] per-specialisation shared memory: on sm_75 R=16 (66 048 B) exceeds the 64 KB opt-in, while
+    // R=8 (49 664 B) and R=4 (41 472 B) fit and can run the decode-row tile on LNM Turing cards.
+    if (idx_tile_smem(16) <= (size_t)smlim_)
+        CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)idx_tile_smem(16)));
+    if (idx_tile_smem(8) <= (size_t)smlim_)
+        CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)idx_tile_smem(8)));
+    if (idx_tile_smem(4) <= (size_t)smlim_)
+        CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_t<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)idx_tile_smem(4)));
     CUDA_CHECK(cudaFuncSetAttribute(k_idx_score_mma, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)IT_SMEM));
     if (env_int("FLASH_IDX_TC_DEC", 0) != 0) {  // [q4-idx-tc-dec] (as step_layer.cuh idx_tc_dec) decode tensor-core
         // scores: the fixed grid = the resident blocks of this card (the live keys are split over it on the device, so

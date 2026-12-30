@@ -1824,6 +1824,7 @@ void qe_destroy(void* p) {
     if (e->ppb) qe_drv::async_steps().fetch_sub(1);  // (review N2: a later TP engine in this process is gated again)
     for (Worker* w : e->W) if (w) w->dt_stop();  // [disk-tier-r23fix] (review M6) its threads, pinned slabs and descriptors
     for (Worker* w : e->W) if (w) w->free_head_host();  // [q35-rev-m4] the two-stage head's pinned rows (~1 GB)
+    for (Worker* w : e->W) if (w) w->free_lane_host();  // [cpu-lane] stop the last worker's CPU pool and free its buffer
     // GPU memory is released at process exit
 }
 

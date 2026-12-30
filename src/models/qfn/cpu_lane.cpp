@@ -13,10 +13,8 @@
 #include <mutex>
 #include <thread>
 #include <vector>
-#include <csignal>
 #include <cstdio>
 #include <cstdlib>
-#include <execinfo.h>
 
 namespace qfl {
 namespace lane {
@@ -35,6 +33,10 @@ inline float f16_to_f32(uint16_t h) {
     std::memcpy(&f, &h, 2);
     return (float)f;
 }
+inline uint16_t f32_to_f16(float v) { return (uint16_t)_cvtss_sh(v, _MM_FROUND_TO_NEAREST_INT); }
+
+// The engine stores xh_ divided by this constant and returns the factor inside the weight scale (gemv_h16.cuh).
+constexpr float kXhScale = 16.f;
 
 // k index of byte slot b (0..63) inside a 64-k chunk of the repack_w4 word order (the engine's XH layout)
 constexpr int kOff[4] = {0, 8, 1, 9};
@@ -61,6 +63,8 @@ void prep_tile(ActTile& a, const uint16_t* xh, int m, int tile) {
     for (int t = 0; t < 4; t++) xr[t] = tile + t < m ? xh + (size_t)(tile + t) * HID : nullptr;
     const __m256i absmask = _mm256_set1_epi32(0x7fffffff);
     const __m256i v127 = _mm256_set1_epi32(127), vn127 = _mm256_set1_epi32(-127);
+    // xh_pos(perm_k(c, b)) swaps the two low bits of b: byte slot b must read physical lane [0,2,1,3,4,6,5,7].
+    const __m256i qperm = _mm256_setr_epi32(0, 2, 1, 3, 4, 6, 5, 7);
     for (int gi = 0; gi < GROUPS; gi++) {
         float sc[4];
         for (int t = 0; t < 4; t++) {
@@ -91,7 +95,8 @@ void prep_tile(ActTile& a, const uint16_t* xh, int m, int tile) {
                 const __m256 vinv = _mm256_set1_ps(1.f / sc[t]);
                 __m256i qsum = _mm256_setzero_si256();
                 for (int b = 0; b < 64; b += 8) {
-                    const __m256 f = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i*)(p + b)));
+                    __m256 f = _mm256_cvtph_ps(_mm_loadu_si128((const __m128i*)(p + b)));
+                    f = _mm256_permutevar8x32_ps(f, qperm);
                     __m256i q = _mm256_cvtps_epi32(_mm256_mul_ps(f, vinv));
                     q = _mm256_max_epi32(_mm256_min_epi32(q, v127), vn127);
                     qsum = _mm256_add_epi32(qsum, q);
@@ -179,7 +184,7 @@ void gu8x(const char* g, const ActTile* act, float* gate, float* up) {
                     __m256 f2 = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_madd_epi16(a2, ones), _mm256_set1_epi32(act->sumq[gi][2])));
                     __m256 f3 = _mm256_cvtepi32_ps(_mm256_sub_epi32(_mm256_madd_epi16(a3, ones), _mm256_set1_epi32(act->sumq[gi][3])));
                     const __m128 hs = hsum4_ps(f0, f1, f2, f3);
-                    const float wsc = f16_to_f32(*(const uint16_t*)(sb + (gi * 16 + gp + row * 8) * 2));
+                    const float wsc = f16_to_f32(*(const uint16_t*)(sb + (gi * 16 + gp + row * 8) * 2)) * kXhScale;
                     const __m128 sc = _mm_mul_ps(_mm_set1_ps(wsc), _mm_load_ps(act->s[gi]));
                     facc = _mm_fmadd_ps(hs, sc, facc);
                 }
@@ -256,7 +261,12 @@ void run_job(const Job& j, const ActTile* xa, float* acc, int m) {
             for (int k = 0; k < GRPD; k++) act[t][k] = 0.f;
             continue;
         }
-        for (int k = 0; k < GRPD; k++) act[t][k] = silu_f(gate[k * 4 + t]) * up[k * 4 + t] * j.w[t];
+        for (int k = 0; k < GRPD; k++) {
+            // match store_xh: clamp +-kXhClamp, divide by kXhScale, round to fp16, and restore the scale
+            float v = silu_f(gate[k * 4 + t]) * up[k * 4 + t] * j.w[t];
+            v = std::fmin(2047.f, std::fmax(-2047.f, v)) * (1.f / kXhScale);
+            act[t][k] = f16_to_f32(f32_to_f16(v)) * kXhScale;
+        }
     }
     prep_dn(dn, ac4);
     dn8x((const char*)j.rec, &dn, y);
@@ -276,11 +286,13 @@ void run_job(const Job& j, const ActTile* xa, float* acc, int m) {
 constexpr int SLOTS = 2;
 struct Sub {
     const Batch* b = nullptr;
-    std::vector<const ActTile*> tiles;
-    std::atomic<int> done{0};      // workers that finished this submission
+    const ActTile* tiles[ROWS / 4] = {};
     int active = 0;                // workers taking part: min(T, njobs)
-    std::atomic<uint64_t> serial{0};  // changes with every submission (a worker does each serial once)
-    bool busy = false;
+    std::atomic<int> done{0};      // workers that finished this submission
+    // 0: free/being prepared; >0: a complete, immutable submission. Public fields are written before the release
+    // store and read after the acquire load; the slot is not reused until release_slot() clears it.
+    std::atomic<uint64_t> gen{0};
+    bool busy = false;             // under subm_mu only (the submitters' free-slot bookkeeping)
 };
 struct Pool {
     int T = 0;                  // workers; 0: the caller does everything
@@ -291,7 +303,7 @@ struct Pool {
     Sub subs[SLOTS];
     std::atomic<uint64_t> tick{0};   // bumped on every submission: wakes the workers
     std::atomic<bool> stop{false};
-    std::mutex mu;
+    std::mutex wake_mu;              // guards tick updates with cv checks/waits (no lost wake-ups)
     std::condition_variable cv;
     std::mutex subm_mu;              // serialises submitters claiming a slot
     std::condition_variable subm_cv;
@@ -299,6 +311,8 @@ struct Pool {
 };
 
 Pool* g = nullptr;
+int g_refs = 0;  // one per Worker that called init(); the last shutdown() stops the pool
+std::mutex g_mu;
 
 void worker_body(int tid) {
     Pool& p = *g;
@@ -310,25 +324,27 @@ void worker_body(int tid) {
         if (t == seen) {
             int spins = 0;
             while (t == seen && spins < spin_n) {  // stay hot between the layers of a step
-                if (p.stop.load(std::memory_order_relaxed)) return;
+                if (p.stop.load(std::memory_order_acquire)) return;
                 t = p.tick.load(std::memory_order_acquire);
                 spins++;
             }
             if (t == seen) {
-                std::unique_lock lk(p.mu);
-                p.cv.wait_for(lk, std::chrono::milliseconds(5), [&] { return p.tick.load() != seen || p.stop.load(); });
-                t = p.tick.load();
-                if (p.stop.load() && t == seen) return;
+                std::unique_lock lk(p.wake_mu);
+                p.cv.wait_for(lk, std::chrono::milliseconds(5), [&] {
+                    return p.tick.load(std::memory_order_acquire) != seen || p.stop.load(std::memory_order_acquire);
+                });
+                t = p.tick.load(std::memory_order_acquire);
+                if (p.stop.load(std::memory_order_acquire) && t == seen) return;
             }
         }
         seen = t;
         for (int sl = 0; sl < SLOTS; sl++) {
             Sub& s = p.subs[sl];
-            const uint64_t ser = s.serial.load(std::memory_order_acquire);
-            if (!s.busy || ser == seen_sl[sl]) continue;
-            seen_sl[sl] = ser;
+            const uint64_t gen = s.gen.load(std::memory_order_acquire);
+            if (gen == 0 || gen == seen_sl[sl]) continue;
+            seen_sl[sl] = gen;
             if (tid >= s.active) continue;
-            const Batch& b = *s.b;
+            const Batch& b = *s.b;  // valid until our done increment: the submitter waits for all active workers
             std::vector<float>& a = p.acc[sl][tid];
             std::memset(a.data(), 0, (size_t)b.m * HID * 4);
             for (int j = tid; j < b.njobs; j += p.T) run_job(b.jobs[j], s.tiles[(size_t)(b.jobs[j].tile >> 2)], a.data(), b.m);
@@ -342,13 +358,18 @@ int claim_slot() {
     std::unique_lock lk(p.subm_mu);
     for (;;) {
         for (int sl = 0; sl < SLOTS; sl++)
-            if (!p.subs[sl].busy) { p.subs[sl].busy = true; return sl; }  // claimed here: the slot is ours
+            if (!p.subs[sl].busy) {
+                p.subs[sl].busy = true;
+                p.subs[sl].gen.store(0, std::memory_order_release);  // no worker reads it while it is prepared
+                return sl;
+            }
         p.subm_cv.wait(lk);
     }
 }
 
 void release_slot(int sl) {
     Pool& p = *g;
+    p.subs[sl].gen.store(0, std::memory_order_release);  // the Batch pointer is about to die; hide the slot first
     {
         std::lock_guard lk(p.subm_mu);
         p.subs[sl].busy = false;
@@ -358,21 +379,12 @@ void release_slot(int sl) {
 
 }  // namespace
 
-static void segv_dbg(int) {
-    void* bt[64];
-    const int n = backtrace(bt, 64);
-    backtrace_symbols_fd(bt, n, 2);
-    std::fflush(nullptr);
-    _exit(139);
-}
-
 bool init(int threads) {
-    static std::mutex init_mu;
-    std::lock_guard<std::mutex> ilk(init_mu);
-    if (g) return g->ok;
-    if (const char* d = std::getenv("FLASH_LANE_DBG")) { if (d[0] && d[0] != '0') std::signal(SIGSEGV, segv_dbg); }
-    if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) return false;
+    std::lock_guard<std::mutex> ilk(g_mu);
+    if (g) { g_refs++; return g->ok; }
+    if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma") || !__builtin_cpu_supports("f16c")) return false;
     auto* p = new Pool();
+    g_refs = 1;
     p->T = threads;
     if (const char* sp = std::getenv("FLASH_CPU_LANE_SPIN")) p->spin = std::atoi(sp);
     p->ok = true;
@@ -389,13 +401,20 @@ bool init(int threads) {
 int threads() { return g ? g->T : 0; }
 
 void shutdown() {
+    std::lock_guard<std::mutex> ilk(g_mu);
+    if (!g) return;
+    if (--g_refs > 0) return;
     Pool* p = g;
-    if (!p) return;
-    p->stop.store(true);
+    {
+        std::lock_guard lk(p->wake_mu);
+        p->stop.store(true, std::memory_order_release);
+        p->tick.fetch_add(1, std::memory_order_release);
+    }
     p->cv.notify_all();
     for (auto& t : p->th) t.join();
     delete p;
     g = nullptr;
+    g_refs = 0;
 }
 
 void add(const Batch& b) {
@@ -408,10 +427,9 @@ void add(const Batch& b) {
     const int sl = claim_slot();
     Sub& s = p->subs[sl];
     s.b = &b;
-    s.tiles.assign((size_t)ntiles, nullptr);
     for (int ti = 0; ti < ntiles; ti++) {
         prep_tile(p->tiles[sl][ti], (const uint16_t*)b.xh, m, ti * 4);
-        s.tiles[(size_t)ti] = &p->tiles[sl][ti];
+        s.tiles[ti] = &p->tiles[sl][ti];
     }
     std::vector<float>& out = p->acc[sl][0];
     const auto t1 = std::chrono::steady_clock::now();
@@ -425,9 +443,12 @@ void add(const Batch& b) {
     const int active = std::min(p->T, b.njobs);
     s.active = active;
     s.done.store(0, std::memory_order_relaxed);
-    static std::atomic<uint64_t> serial_ctr{0};
-    s.serial.store(serial_ctr.fetch_add(1) + 1, std::memory_order_release);
-    p->tick.fetch_add(1, std::memory_order_release);
+    static std::atomic<uint64_t> gen_ctr{0};
+    s.gen.store(gen_ctr.fetch_add(1) + 1, std::memory_order_release);
+    {
+        std::lock_guard lk(p->wake_mu);
+        p->tick.fetch_add(1, std::memory_order_release);
+    }
     p->cv.notify_all();
     while (s.done.load(std::memory_order_acquire) < active) _mm_pause();
     const auto t2 = std::chrono::steady_clock::now();

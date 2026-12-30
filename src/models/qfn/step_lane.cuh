@@ -45,7 +45,11 @@ void Worker::lane_jobs(Layer& L, int m) {
             gpu_ix.emplace(lg, j);
             const char* b;
             if (lg < L.ndev) b = L.groups + (size_t)lg * GRP_BYTES;
-            else b = (const char*)(ec_tab_h_[L.coff + lg - L.ndev] & ~(uintptr_t)1);
+            else {
+                const int ci = lg - L.ndev;
+                if (ec_touch_h_ && ci >= 0 && ci < L.ncold) ec_touch_h_[L.coff + ci] = 1;
+                b = (const char*)(ec_tab_h_[L.coff + ci] & ~(uintptr_t)1);
+            }
             MoeJob jb;
             jb.gq = (const uint4*)b;
             jb.gs = (const __half*)(b + GG_Q);
@@ -98,9 +102,11 @@ void Worker::lane_jobs(Layer& L, int m) {
                 if (lg < L.ndev) { d_dev++; gpu_add(lg, t, w); continue; }
                 const int ci = lg - L.ndev;
                 if (ci < 0 || ci >= L.ncold) { d_nl++; continue; }
+                // Every cold-group reference must reach ec_collect (frequency/LRU/statistics), hits included: the GPU
+                // job builder's grp_ptr is not run on this path.
+                if (ec_touch_h_) ec_touch_h_[L.coff + ci] = 1;
                 if (ec_tab_h_[L.coff + ci] & 1) {  // cache miss: split between the host lane and the GPU's PCIe read
                     d_mis++;
-                    if (ec_touch_h_) ec_touch_h_[L.coff + ci] = 1;  // [cpu-lane] let ec_collect see the miss: admissions stay on
                     const bool hc = on_cpu(ci, (t / 4) * 4);
                     if (!hc) d_sh++;
                     if (hc) cpu_add(ci, t, w); else gpu_add(lg, t, w);
@@ -113,8 +119,8 @@ void Worker::lane_jobs(Layer& L, int m) {
             if (lg >= 0) gpu_add(lg, t, lane_gsh_h_[t]);
         }
     }
-    static int dbg_n = 0;
-    if (env_int("FLASH_LANE_DBG", 0) && dbg_n++ < 12)
+    static std::atomic<int> dbg_n{0};
+    if (env_int("FLASH_LANE_DBG", 0) && dbg_n.fetch_add(1) < 12)
         fprintf(stderr, "[cpu-lane] GPU%d: layer %d m=%d lg: notlocal %d dev %d cold-res %d cold-miss %d (gpu %d); jobs gpu %d host %d (ndev %d ncold %d)\n",
                 dev_, (int)(&L - L_.data()), m, d_nl, d_dev, d_res, d_mis, d_sh, (int)lane_jobs_d_.size(), (int)lane_jobs_.size(), L.ndev, L.ncold);
     const int nj = (int)lane_jobs_d_.size();
