@@ -214,7 +214,9 @@ target_link_libraries(qe_w8q PRIVATE CUDA::cudart CUDA::cuda_driver)
 # into an OBJECT library (position independent), and its runner and its C API library (server/qe_capi.h tier 0) link
 # the same objects, so their device code is identical by construction. Only main.cpp / capi.cpp are per target.
 set(QE_QFN_ENGINE_SRC src/models/qfn/engine.cu src/models/qfn/kv_seq.cu src/models/qfn/exchange_pp.cpp
-                      src/models/qfn/load_probe.cu src/common/build_id.cpp)
+                      src/models/qfn/cpu_lane.cpp src/models/qfn/load_probe.cu src/common/build_id.cpp)
+# the host lane's kernels are AVX2+FMA (runtime-checked in qfl::lane::init): the rest of the build stays generic
+set_source_files_properties(src/models/qfn/cpu_lane.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
 add_library(qfn_obj OBJECT ${QE_QFN_ENGINE_SRC})
 add_library(qwen4_obj OBJECT ${QE_QFN_ENGINE_SRC})
 target_compile_definitions(qwen4_obj PRIVATE QE_Q35=1)

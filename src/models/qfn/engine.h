@@ -5,6 +5,7 @@
 // residual 4 x 2560 replicated in fp32.
 #include "../../common/memory_others.h"
 #include "../../common/memory_vmm.h"
+#include "cpu_lane.h"  // [cpu-lane] the host lane (namespace qfl::lane, outside namespace flash)
 #include <string>
 #include <vector>
 #include <array>
@@ -582,6 +583,7 @@ struct Layer {
     std::vector<int> cexp;    // expert of every cold group
     std::vector<int> cgk;     // [disk-tier-r3] group index k (expert x NGRP + group) of every cold group
     int* gmap = nullptr;      // device [513][5]: local group index or -1 (QE_Q35: + the INT8 shared-expert record pointers, kGmapBytes)
+    std::vector<int> gmap_h;   // [cpu-lane] the same map on the host ((NE + 1) * NGRP ints), the lane's job builder
 #ifdef QE_Q35
     int wf = 0;               // [q35-nf4] expert group format of the layer: 0 INT4, 1 NF4 routed, 4 INT6 routed ([q35-int6]),
                               // 5 kf routed ([q35-kf]) (+ INT8 shared records)
@@ -2324,6 +2326,23 @@ private:
     unsigned rt_cap_ = 0;
     int* gsel_ = nullptr;
     float *gw_ = nullptr, *gsh_ = nullptr;
+    // [cpu-lane] FLASH_CPU_LANE=1: the host computes the expert-cache misses of the decode path (cpu_lane.h).
+    // FLASH_CPU_LANE_T: the pool's threads (default 24). The caller keeps the step eager (no CUDA graph): moe() does a
+    // host sync of the routing per layer.
+    int cpu_lane_ = 0;
+    bool cpu_lane_ok_ = false;
+    std::vector<int> lane_gsel_h_;        // pinned: the routing of the layer (m * TOPK)
+    std::vector<float> lane_gw_h_, lane_gsh_h_;
+    std::vector<uint16_t> lane_xh_h_;      // the layer's MoE input xh_ on the host (m * H fp16)
+    std::vector<MoeJob> lane_jobs_d_;     // host staging of the GPU job list
+    std::vector<float> lane_jw_h_;
+    std::vector<qfl::lane::Job> lane_jobs_;  // the host's own jobs (misses)
+    int lane_njobs_h_ = 0;
+    float* lane_out_h_ = nullptr;         // pinned [MAXM][H] host accumulator (mapped: lane_out_d_)
+    float* lane_out_d_ = nullptr;
+    double lane_t_routing = 0;  // [cpu-lane] FLASH_LANE_TIME: routing copy + job build time of the step
+    void lane_init();
+    void lane_jobs(Layer& L, int m);
     int* lmap_ = nullptr;
     std::vector<std::pair<void*, size_t>> allocs_;
     // [q4-i59] VMM ranges in allocs_ (base -> the sizes of its mappings in order) and the streams mkstream made: what

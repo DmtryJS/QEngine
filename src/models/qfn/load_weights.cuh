@@ -752,6 +752,7 @@ void Worker::view_groups(Layer& L, int li, const SafeTensors& st, const std::str
     L.gmap = (int*)dalloc(kGmapBytes);
     CUDA_CHECK(cudaMemset(L.gmap, 0, kGmapBytes));
     CUDA_CHECK(cudaMemcpy(L.gmap, g.data(), g.size() * 4, cudaMemcpyHostToDevice));
+    L.gmap_h = g;  // [cpu-lane]
 #ifdef QE_Q35
     if (O.shr) {  // [q35-nf4] INT8 shared-expert records: the same-card TP rank's own, else a copy of this stage's
         const char* ptr[NGRP] = {};
@@ -860,6 +861,7 @@ void Worker::load_groups(const SafeTensors& st, Layer& L, const std::string& pre
     L.gmap = (int*)dalloc(kGmapBytes);
     CUDA_CHECK(cudaMemset(L.gmap, 0, kGmapBytes));
     CUDA_CHECK(cudaMemcpy(L.gmap, gm.data(), gm.size() * 4, cudaMemcpyHostToDevice));
+    L.gmap_h = gm;  // [cpu-lane] the host copy of the int part (the lane's job builder)
 #ifdef QE_Q35
     if (sh8) {  // [q35-nf4] this card's shared-expert groups as INT8 records; their pointers after the map
         // (load_sh8 stages in g_s1: sized here for the group staging below too, so it is allocated once per layer)

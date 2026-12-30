@@ -93,6 +93,7 @@ namespace flash {
 #include "memory_lend.cuh"
 #include "tier_cache.cuh"
 #include "steer_host.cuh"
+#include "step_lane.cuh"  // [cpu-lane] (before step_layer.cuh: its k_add_lane)
 #include "step_layer.cuh"
 #include "step.cuh"
 #include "prefill_batch.cuh"

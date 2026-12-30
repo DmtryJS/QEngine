@@ -1671,11 +1671,21 @@ void Worker::moe(Layer& L, int m) {
     }
     CHECK(m <= DECM, "flash moe: %d decode rows (the job lists hold %d; more take the gathered path)", m, DECM);  // ([scale-m64] review L4)
     static const int rv = env_int("FLASH_ROUTE", 0);  // 0: v5 if m <= 8, else v4 / route2
+    // [cpu-lane] FLASH_CPU_LANE=1: the host computes the expert-cache misses (cpu_lane.h); the layer's routing comes
+    // back to the host, so the step must be eager (FLASH_GRAPH=0). Inside a capture the lane stays off.
+    static const bool lane_env = env_int("FLASH_CPU_LANE", 0) != 0;
+    if (lane_env && cpu_lane_ == 0) lane_init();
+    bool lane = lane_env && cpu_lane_ > 0 && !pf_;
+    if (lane) {
+        cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
+        CUDA_CHECK(cudaStreamIsCapturing(st_, &cs));
+        if (cs != cudaStreamCaptureStatusNone) lane = false;
+    }
     // grouped MoE: from FLASH_MOE_G rows (default 9; 0 off) each job computes only the rows that picked its expert
     static const int gmin = env_int("FLASH_MOE_G", 9);
-    const bool grouped = gmin > 0 && m >= gmin && m > 1 && !(L.router8.q && m <= 8 && (rv == 0 || rv == 5)) && rv != 2;
+    const bool grouped = !lane && gmin > 0 && m >= gmin && m > 1 && !(L.router8.q && m <= 8 && (rv == 0 || rv == 5)) && rv != 2;
     bool sel_ok = false;  // [disk-tier-r01fix] (review M4) this path wrote gsel_ (k_route2 does not)
-    if (L.router8.q && m <= 8 && (rv == 0 || rv == 5)) {  // router v5: GEMV + top-10 + jobs in one kernel
+    if (!lane && L.router8.q && m <= 8 && (rv == 0 || rv == 5)) {  // router v5: GEMV + top-10 + jobs in one kernel
         sel_ok = true;
         k_route_f<<<dim3((RF_TILES + 3) / 4, RF_SPLIT), 512, 0, st_>>>(L.router8.q, L.router8.s, x_, m, rfpart_, rfcnt_, rlog_, gsel_, gw_,
                                                      gsh_, L.stats, L.gmap, L.groups, ctab(L), L.ndev, jobs_, jw_, njobs_,
@@ -1695,14 +1705,15 @@ void Worker::moe(Layer& L, int m) {
     } else if (L.router8.q) { gemv_w8(L.router8, x_, H, rlog_, RROWS, m, st_); RS = 1; }
     else gemv_w16(L.router, x_, H, rlog_, RROWS, m, st_, RS, (size_t)MAXM * RROWS);
     if (RS == 1) nfs(rlog_, (size_t)m * RROWS, 0, 8);  // [i73-sm120] FLASH_NF_SITES
-    if (rv == 4 || (rv != 2 && m > 1)) {  // FLASH_ROUTE=1: the previous default (v4, route2 for m = 1)  // per-row top-10 blocks + one job-building block
+    if (lane || rv == 4 || (rv != 2 && m > 1)) {  // FLASH_ROUTE=1: the previous default (v4, route2 for m = 1)  // per-row top-10 blocks + one job-building block
         k_topk_rows<<<m, NE, 0, st_>>>(rlog_, RS, gsel_, gw_, gsh_, L.stats);
         KCHK("k_topk_rows");
         sel_ok = true;
         // [qfn-bdec4-jobs] grouped rows: the job list built on FLASH_JOBS_NB blocks (each its slice of the experts; the same
         // list, bit-identical); 1: the one-block k_jobs
         static const int jnb = std::max(1, std::min(32, env_int("FLASH_JOBS_NB", 16)));
-        if (grouped && jnb > 1)
+        if (lane) { const auto t0 = std::chrono::steady_clock::now(); lane_jobs(L, m); lane_t_routing += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }  // [cpu-lane]
+        else if (grouped && jnb > 1)
             k_jobs_p<<<jnb, NE, 0, st_>>>(m, L.gmap, L.groups, ctab(L), L.ndev, gsel_, gw_, gsh_, jobs_, jw_, njobs_, coldcnt_, jrow_);
         else
             k_jobs<<<1, NE, 0, st_>>>(m, L.gmap, L.groups, ctab(L), L.ndev, gsel_, gw_, gsh_, jobs_, jw_, njobs_, coldcnt_,
@@ -1794,6 +1805,20 @@ void Worker::moe(Layer& L, int m) {
     } else
     NT_LAUNCH(m, k_moe_dn, H / 16, 256, jobs_, njobs_, acth_, part_, m);
     KCHK("k_moe_dn");
+    if (lane) {  // [cpu-lane] the host computed the misses while the GPU ran the resident groups
+        static const bool lane_time = env_int("FLASH_LANE_TIME", 0) != 0;
+        const auto t_a = std::chrono::steady_clock::now();
+        if (!lane_jobs_.empty())
+            qfl::lane::add(qfl::lane::Batch{lane_xh_h_.data(), m, lane_out_h_, lane_jobs_.data(), (int)lane_jobs_.size()});
+        k_add_lane<<<std::min(64, (m * H + 255) / 256), 256, 0, st_>>>(part_, lane_out_d_, (size_t)m * H);
+        KCHK("k_add_lane");
+        if (lane_time) {
+            static thread_local double acc = 0; static thread_local int n = 0; static thread_local double accj = 0;
+            acc += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_a).count();
+            accj += lane_t_routing;
+            if (++n == 48) { fprintf(stderr, "[cpu-lane-time] GPU%d: step: routing+build %.1f ms, host add %.1f ms, jobs(last) %d\n", dev_, accj, acc, (int)lane_jobs_.size()); acc = 0; accj = 0; n = 0; }
+        }
+    }
 }
 
 void Worker::ple(Layer& L, int pos, int m, const bf16* rows) {
