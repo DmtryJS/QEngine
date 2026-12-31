@@ -634,6 +634,13 @@ static int start_begin(void* p, const int* ids, int n, int k, unsigned long long
                 fprintf(stderr, "[qflash] %s\n", sm.c_str());
             }
         }
+        // A/B telemetry for servers that exit without qe_destroy. Counters
+        // are cumulative. epf_report synchronizes, so keep this opt-in.
+#ifndef QE_Q35
+        static const bool pf_report = env_int("FLASH_EC_PF_REPORT", 0) == 1;
+        if (pf_report && !e->ppb)
+            e->each([](Worker* w) { w->epf_report(); }, "epf_report");
+#endif
         e->each([](Worker* w) { w->ec_reset_stats(); }, "ec_reset");
     }
     {  // a start that held the caller (the server's scheduler loop) long: where the time went

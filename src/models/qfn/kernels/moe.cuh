@@ -484,11 +484,13 @@ __device__ __forceinline__ int ld_nc_opaque(const int* p) {  // [q35-gug-spill] 
 // acth[job][slot][128] holds the job's rows compacted (slot = index in its row list). Per row the arithmetic is the
 // same as k_moe_gu / k_moe_dn (same k order, same per-chunk fp16 sums and fp32 flushes, jobs in list order; a skipped
 // job added +0 there), so with FLASH_MOE_DN_1W=1 a row's result does not depend on the other rows.
-template <int WF = 0>
+// The route list contains each token at most once per job. Size the register
+// arrays and shared reduction for the launch bound, keeping MAXM strides.
+template <int WF = 0, int NT = 4>
 __global__ void __launch_bounds__(128) k_moe_gu_g(const MoeJob* __restrict__ jobs, const int* __restrict__ njobs,
                                                   const int* __restrict__ jrow, const float* __restrict__ jw,
                                                   const __half* __restrict__ x, __half* __restrict__ acth) { QE_IDLE_PROBE_SITE;
-    constexpr int NT = 4;
+    static_assert(NT >= 1 && NT <= 4);
     QE_NF4_TABLE;
 #ifdef QE_Q35
     // [q35-gug-spill] the job count re-read per loop test (opaque load, not hoisted): held across the job body it was

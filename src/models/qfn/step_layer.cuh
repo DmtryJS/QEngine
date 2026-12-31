@@ -1799,7 +1799,17 @@ void Worker::moe(Layer& L, int m) {
     };
     if (grouped) {
         static const int gy = env_int("FLASH_MOE_GY", 320);  // job blocks (loop past it)
-        k_moe_gu_g<<<dim3(2 * GRP / 16, std::min(maxj, gy > 0 ? gy : maxj)), 128, 0, st_>>>(jobs_, njobs_, jrow_, jw_, xh_, acth_);
+        const dim3 grid(2 * GRP / 16, std::min(maxj, gy > 0 ? gy : maxj));
+#ifndef QE_Q35
+        // Opt-in Turing path. Select by the captured row count, never by device data.
+        static const bool gu_tiles = env_int("FLASH_GU_TILES", 0) == 1;
+        if (gu_tiles && m <= 16)
+            k_moe_gu_g<0, 2><<<grid, 128, 0, st_>>>(jobs_, njobs_, jrow_, jw_, xh_, acth_);
+        else if (gu_tiles && m <= 24)
+            k_moe_gu_g<0, 3><<<grid, 128, 0, st_>>>(jobs_, njobs_, jrow_, jw_, xh_, acth_);
+        else
+#endif
+            k_moe_gu_g<<<grid, 128, 0, st_>>>(jobs_, njobs_, jrow_, jw_, xh_, acth_);
         KCHK("k_moe_gu_g");
         qdq_acth();
         if (dn_fx_) k_moe_dn_g<true><<<H / 16, 256, 0, st_>>>(jobs_, njobs_, jrow_, acth_, part_, m);
