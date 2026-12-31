@@ -747,7 +747,7 @@ void Worker::prefill_batch(const int* tokens, int pos, int n, const bf16* ple_ro
     CHECK(n >= 1 && n <= pfbn_, "flash prefill_batch n=%d", n);
     ht_fin_ = 0;  // (FLASH_HOSTT: the next step's GPU-idle phase would span this prefill: no sample, qfn_redund review L5)
     CHECK(pos + n <= max_ctx_, "flash: context %d > %d", pos + n, max_ctx_);
-    bt_want_ = n > pfbn_base_ || lend_take(n);
+    bt_want_ = n > pfbn_base_ || lend_take(n) || pfs_reclaim(n, (n + PFM - 1) / PFM);
     al_want_ = n > pfbn_mid_;
     CHECK(!bt_want_ || ec_on_ || !ec_n_, "flash: big batch without the expert cache");
     CHECK(!al_want_ || al_room(pos + ctx_off_ + n), "flash: batch of %d rows on the KV tails at context %lld (pf_batch())", n, (long long)(pos + ctx_off_ + n));
@@ -763,6 +763,7 @@ void Worker::prefill_batch(const int* tokens, int pos, int n, const bf16* ple_ro
     // the ring extension: always (own memory) or while the cache has given its slots back (a big batch; the graph key
     // has n, so a replay always sees the same choice)
     pfs_full_ = pfs_ext_ ? (!pfs_ext_lent_ || bt_taken_) : true;
+    pfs_trace_batch(n);
     if (!pfs_plan() && dt_) pfs_now_ = false;  // ([disk-tier-r5] disk mode stages only by the plan)
     xs_now_ = dt_xstage_now(n);  // [disk-tier-r5b] (after pfs_now_ and pfs_full_: the ring is free for it this batch)
     // [q4pf-pfsgraph] a staged batch whose host-backed groups all have live cache copies copies nothing: run it as a

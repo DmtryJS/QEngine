@@ -1888,6 +1888,25 @@ private:
     bool pfdec_ = false;                // this prefill batch's QSA attention per row (k_qsa_dec), kPfselMax
     uintptr_t* pfs_tab0_d_ = nullptr;   // the table with pfs_cap0_ staged groups per layer
     int pfs_capn() const { return pfs_full_ ? pfs_cap_ : pfs_cap0_; }
+    // TP2 experiment: a staged batch can fit the base buffers but still need
+    // the borrowed half-rings. Reclaim through ec_tick, never bypass its fences.
+    bool pfs_reclaim(int n, int chunks) const {
+#ifndef QE_Q35
+        static const bool enabled = env_int("FLASH_PFS_RECLAIM", 0) == 1;
+        return enabled && p_.ngpu == 2 && !p_.pp() && !dt_ && ec_on_ && pfs_ring_ &&
+               pfs_ext_ && pfs_ext_lent_ && chunks > 1 && n >= pfs_min_rows();
+#else
+        return false;
+#endif
+    }
+    void pfs_trace_batch(int n) const {
+#ifndef QE_Q35
+        static const bool trace = env_int("FLASH_PFS_TRACE_BATCH", 0) == 1;
+        if (trace && n >= 1024 && n <= 4096)
+            fprintf(stderr, "[pfs-batch] gpu=%d n=%d base=%d staged=%d taken=%d full=%d cap=%d\n",
+                    dev_, n, pfbn_base_, int(pfs_now_), int(bt_taken_), int(pfs_full_), pfs_capn());
+#endif
+    }
     int pfs_min_rows() const;  // [qfn-p1-stage] rows from which a batch stages (FLASH_PF_STAGE_MIN, else by ring fit)
     char* pfs_addr(int half, int p) const {
         return p < pfs_cap0_ ? pfs_ring_ + ((size_t)half * pfs_cap0_ + p) * GRP_BYTES
