@@ -44,6 +44,9 @@ A CMake build contains code for the GPUs of the machine it is configured on (the
 `nvidia-smi`; the cmake output names them), always plus RTX 3090 code (sm_86). To build for other cards, name
 them: `cmake -B build -G Ninja -DCMAKE_CUDA_ARCHITECTURES="86;120"` (or `"86;89;120"`, or just `120`). The scripts of Mistral 5 Nano
 and Muse Glimmer 1.5 follow the same rule; there the setting is `ARCHS="86;120" bash src/models/mistral5/build.sh`.
+For [Qwen3.8-Flash-Next on Turing](models/qwen3.8-flash-next.md#turing-sm75), configure with
+`-DCMAKE_CUDA_ARCHITECTURES=75` and build `qflash flash_run cuda_compat_unit`. The two-card fork build was tested with CUDA 13.0 and GCC 13.
+
 For the Turing sm_75 port of Mistral 5 Nano (2× CMP 50 HX 20 GB) build with `ARCHS=75 NG=2 bash src/models/mistral5/build.sh`
 into `build_mistral5_2/`; `ARCHS=75` sets `-DM5_SM75=1` (1024 threads / 64 KB shared limits and compatibility kernels).
 For the Turing sm_75 fork build of Qwen4-35B-A3B (2× CMP 50 HX 20 GB, tested with CUDA 13.0 and g++-13) configure

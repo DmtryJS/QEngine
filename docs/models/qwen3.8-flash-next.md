@@ -18,6 +18,38 @@ hf download bpx03/Qwen3.8-Flash-Next-QEngine --local-dir models/Qwen3.8-Flash-Ne
 server/run.sh 8080 --model models/Qwen3.8-Flash-Next-QE-INT4      # Docker: -e QE_MODEL=/app/models/Qwen3.8-Flash-Next-QE-INT4
 ```
 
+## Turing sm75
+
+This fork supports Qwen3.8-Flash-Next on two 20 GiB CMP 50 HX cards. Each card handles
+part of every layer. The cards exchange data through pinned host memory over PCIe Gen3 x16.
+The INT4 checkpoint uses host-backed experts and the Q6 n-gram table. The tested host had
+125 GiB of usable RAM and an AVX2, FMA and F16C capable CPU.
+
+From the repository root, with the [build dependencies](../build.md) and server environment ready,
+set `MODEL` to the local QEngine checkpoint directory and run
+
+```bash
+cmake -S . -B build_qfn_sm75 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CXX_COMPILER=g++-13 \
+  -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-13
+cmake --build build_qfn_sm75 --target qflash flash_run cuda_compat_unit -j3
+export QE_LIB="$PWD/build_qfn_sm75/libqflash.so"
+export QE_DEVICES=0,1 CUDA_VISIBLE_DEVICES=0,1 QE_MAX_SEQS=4
+export FLASH_PAR=tp FLASH_GRAPH=1 FLASH_CPU_LANE=0 FLASH_KV_BITS=4
+export FLASH_COLD="$PWD/bench/flashnext_sm75/results/cold_new.json"
+export FLASH_EC_PRIOR="${FLASH_EC_PRIOR:-$PWD/bench/flashnext_sm75/results/expert_prior_new.bin}"
+export FLASH_EC_COPIES=64 FLASH_EC_COPIES_B=128 FLASH_EC_PF=1
+export FLASH_GU_TILES=1 FLASH_PFS_RECLAIM=1 FLASH_PF_STAGE_MB=64 FLASH_PF_STAGE_XMB=1024
+export FLASH_MTP_CONF_KMIN=1 FLASH_LOOKUP=1 FLASH_CORPUS=0
+export FLASH_LK_LO=8 FLASH_LK_HI=24 FLASH_LK_LMAX=16
+bash server/run.sh 8081 --host 127.0.0.1 --metrics-host 127.0.0.1 \
+  --model "${MODEL:?Set MODEL to the checkpoint directory}" --max-ctx 131072 --vision 1
+```
+
+Check readiness with `curl -fsS http://127.0.0.1:8081/health`. The example defaults to the
+published routing prior. The measured profile used a separate workload-specific prior.
+See [R16 and EC64 measurements](../../bench/flashnext_sm75/R16.md) for the differences and limits.
+
 ## How it runs
 
 48 layers (36 Gated DeltaNet + 12 sparse-attention layers), 512 routed experts (top-10) plus a shared expert,

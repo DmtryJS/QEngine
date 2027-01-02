@@ -1,5 +1,8 @@
 # Qwen3.8-Flash-Next on Turing sm_75 (2× CMP 50 HX 20 GB) — port validation, baseline, tuning
 
+**Current profile** · [R16 + EC64/128 results](R16.md) · [Build and launch](../../docs/models/qwen3.8-flash-next.md#turing-sm75).
+The sections below document the initial port and earlier experiments.
+
 Rig: 2× NVIDIA CMP 50 HX 20 GiB (sm_75, 56 SM, 64 KB shared opt-in, PCIe Gen3 x16, no P2P → host-staged),
 Xeon E5-2678 v3 (12C/24T, AVX2), 125 GiB RAM, CUDA 13.0, g++-13.
 Model: `bpx03/Qwen3.8-Flash-Next-QEngine` (INT4 experts ~4.25 bpw, DeltaNet INT8, `ngram_q6` 39 GB).

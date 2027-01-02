@@ -6,7 +6,11 @@ Back to the [README](../README.md). The numbers of each model are on its page: [
 [gpt-oss-120B](models/gpt-oss-120b.md#benchmarks), [Inkling-2-Mini](models/inkling-2-mini.md#benchmarks),
 [Mistral 5 Nano](models/mistral-5-nano.md#benchmarks), [Muse Glimmer 1.5](models/muse-glimmer-1.5.md#benchmarks).
 
-All numbers were measured by me on one machine: 3× RTX 3090 (24 GB, PCIe 4.0 x16, P2P through
+The fork's [Qwen3.8-Flash-Next Turing measurements](../bench/flashnext_sm75/R16.md) use two CMP 50 HX cards.
+At 130K input the pair delivered **71.05 tok/s** on direct code generation and **46.03 tok/s** with reasoning
+at 129.7K. The workloads use different sampling settings and output lengths.
+
+The upstream benchmarks use one machine with 3× RTX 3090 (24 GB, PCIe 4.0 x16, P2P through
 the patched driver unless noted), one NUMA node; "2 cards" are two of its cards. QEngine runs with its defaults. They
 describe that machine; your numbers depend on the cards, links, driver and host.
 
